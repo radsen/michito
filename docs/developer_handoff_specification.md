@@ -405,5 +405,18 @@ Michito incorporates five major architectural pillars designed to eliminate sile
 - Containerized Cloud Run Job (`michito-cache-prewarmer`) triggered by Google Cloud Scheduler daily at **2:00 AM America/Bogota COT (`0 2 * * *`)**.
 - Pre-populates the Cloud SQL PostgreSQL Lakehouse mirror across top commercial hubs in 🇨🇴, 🇩🇴, and 🇪🇨 with live registry standing, website audit data, and verified MX hostnames, dropping daytime order execution times from 90s to under 5s.
 
+### 9.7 Admin Observability & Operational Dashboards (Horizon 4 & 5)
+- **Web-Based Log Inspector (`/admin/logs`)**: Authenticated admin view enabling sub-second filtering across Order IDs, severity tiers (`INFO` to `CRITICAL`), and components (`Harvester`, `WebsiteAuditor`, `MailboxVerifier`, `RateLimiter`, `WompiWebhook`).
+- **Telemetry & Yield Funnels (`/admin/dashboards`)**: Real-time visual metrics comparing statutory candidate yield, website crawling discovery, MX mailbox validity, and Lakehouse cache hit ratio (< 5s) vs. live scraping (30–90s).
+- **Dynamic Configuration Console (`/admin/settings`)**: Runtime management of token-bucket quotas, circuit breaker thresholds, concentric ring radii, and competitor suppression blacklists without container redeployment.
+
+### 9.8 Tiered Slack Alerting & Actionable HITL Architecture (Horizon 6)
+- Partitions outbound webhooks across 4 distinct Slack channels to prevent alarm fatigue:
+  1. `#michito-ops-critical` (P0 / Urgent): Circuit breaker trips, payment reconciliation failures, Cloud Run task crashes.
+  2. `#michito-hitl-reviews` (P1 / Actionable): Human-in-the-loop review queue for ambiguous enterprise briefs and manual guarantee claims with 1-click interactive action buttons (`[Approve]`, `[Expand Ring]`, `[Reject]`).
+  3. `#michito-orders-feed` (P2 / Commercial): Non-urgent stream of incoming orders, qualified previews, and successful deliveries.
+  4. `#michito-prewarm-digest` (P3 / Maintenance): 2:00 AM off-peak cache pre-warming summary.
+
+
 
 
