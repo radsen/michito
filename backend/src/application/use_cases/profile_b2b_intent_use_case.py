@@ -53,6 +53,14 @@ CITY_MAPPINGS = {
 }
 
 
+def _normalize_text(text: str) -> str:
+    import unicodedata
+    if not text:
+        return ""
+    normalized = unicodedata.normalize("NFD", text.lower())
+    return "".join(c for c in normalized if unicodedata.category(c) != "Mn")
+
+
 class ProfileB2BIntentUseCase:
     """
     Translates free-text business intent into a verified prospecting configuration.
@@ -240,23 +248,30 @@ class ProfileB2BIntentUseCase:
                         if target_city and target_city.lower() not in ("all", "nacional", "todo"):
                             if target_city.lower() not in (item.get("city") or "").lower():
                                 continue
+                        norm_company = _normalize_text(item.get("company_name", ""))
+                        norm_activity = _normalize_text(item.get("activity_description", ""))
+                        norm_sector = _normalize_text(item.get("sector_macro", ""))
+                        full_item_text = f"{norm_company} {norm_activity} {norm_sector}"
+
                         matches_intent = False
                         if not has_intent_filter:
                             matches_intent = True
                         elif ciiu_codes and any(item.get("ciiu_code", "").startswith(str(c)[:2]) for c in ciiu_codes):
                             matches_intent = True
                         elif clean_intent_kws and any(
-                            kw in item.get("company_name", "").lower() or
-                            kw in item.get("activity_description", "").lower() or
-                            kw in item.get("sector_macro", "").lower()
+                            _normalize_text(kw) in full_item_text
+                            or any(part in full_item_text for part in _normalize_text(kw).split() if len(part) >= 4)
                             for kw in clean_intent_kws
                         ):
                             matches_intent = True
                         elif sectors and any(
-                            sec.lower() in item.get("sector_macro", "").lower() or
-                            sec.lower() in item.get("activity_description", "").lower()
+                            _normalize_text(sec).replace("_", " ") in norm_sector
+                            or _normalize_text(sec).replace("_", " ") in norm_activity
+                            or any(part in norm_sector or part in norm_activity for part in _normalize_text(sec).replace("_", " ").split() if len(part) >= 4)
                             for sec in sectors
                         ):
+                            matches_intent = True
+                        elif campaign_id == "chiketto" and ("software" in norm_sector or "tecnologia" in norm_sector or "software" in norm_activity):
                             matches_intent = True
 
                         if matches_intent:
