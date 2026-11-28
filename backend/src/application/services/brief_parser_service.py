@@ -289,7 +289,7 @@ class BriefParserService:
 
         parsed["ciiu_codes"] = validated_codes
 
-        # Top-level spatial shortcuts
+        # Top-level spatial shortcuts & boundary attributes
         locs = parsed.get("locations", [])
         if locs:
             parsed["country"] = locs[0].get("country", "CO")
@@ -297,6 +297,13 @@ class BriefParserService:
         else:
             parsed["country"] = "CO"
             parsed["city"] = "Bogotá"
+
+        if "is_homonym" not in parsed:
+            parsed["is_homonym"] = False
+        if "homonym_token" not in parsed:
+            parsed["homonym_token"] = None
+        if "unsupported_jurisdiction" not in parsed:
+            parsed["unsupported_jurisdiction"] = None
 
         # Persist to database if adapter available
         query_id = None
@@ -358,16 +365,67 @@ class BriefParserService:
                     detected_locations.append(geo_info)
                     primary_country = geo_info["country"]
 
+        # Check for unsupported foreign jurisdictions (e.g. Chile, Mexico, Argentina, Spain)
+        UNSUPPORTED_COUNTRIES = {
+            "santiago de chile": "Chile 🇨🇱",
+            "chile": "Chile 🇨🇱",
+            "mexico": "México",
+            "méxico": "México",
+            "cdmx": "México",
+            "guadalajara": "México",
+            "monterrey": "México",
+            "argentina": "Argentina",
+            "buenos aires": "Argentina",
+            "peru": "Perú",
+            "perú": "Perú",
+            "lima": "Perú",
+            "panama": "Panamá",
+            "panamá": "Panamá",
+            "españa": "España",
+            "madrid": "España",
+        }
+        unsupported_jurisdiction = None
+        for unsupp_token, unsupp_name in UNSUPPORTED_COUNTRIES.items():
+            if re.search(rf"\b{re.escape(unsupp_token)}\b", lower):
+                unsupported_jurisdiction = {
+                    "token": unsupp_token,
+                    "name": unsupp_name,
+                    "message": f"Actualmente Michito opera exclusivamente con acceso certificado en vivo a los registros oficiales de Colombia 🇨🇴, República Dominicana 🇩🇴 y Ecuador 🇪🇨. Cobertura para {unsupp_name} está en fase de integración.",
+                }
+                break
+
+        # Check for ambiguous homonyms like solitary 'santiago'
+        is_homonym = False
+        homonym_token = None
+        if re.search(r"\bsantiago\b", lower):
+            if "santiago de chile" in lower or "chile" in lower:
+                pass  # Covered by unsupported_jurisdiction
+            elif "santiago de cali" in lower or any(k in lower for k in ("cali", "valle del cauca", "valle")):
+                pass  # Explicitly Cali CO
+            elif "santiago de los caballeros" in lower or any(k in lower for k in ("dominicana", "república dominicana", "republica dominicana", "rd")):
+                pass  # Explicitly Santiago DO
+            else:
+                is_homonym = True
+                homonym_token = "santiago"
+
         geographic_ambiguity = False
         suggested_jurisdictions = []
-        # If no explicit locations were found in the text
-        if not detected_locations:
+        if unsupported_jurisdiction:
             geographic_ambiguity = True
             suggested_jurisdictions = ["CO", "DO", "EC"]
-            detected_locations.append({"country": "CO", "city": "Colombia", "department": "Nacional"})
+        elif is_homonym:
+            geographic_ambiguity = True
+            suggested_jurisdictions = ["DO", "CO"]
+        elif not detected_locations:
+            geographic_ambiguity = True
+            suggested_jurisdictions = ["CO", "DO", "EC"]
         elif any(k in lower for k in ("republica", "la republica", "el pais", "el país")) and len(detected_locations) == 1 and not any(c in lower for c in ("dominicana", "colombia", "ecuador", "bogota", "medellin", "santo domingo", "quito")):
             geographic_ambiguity = True
             suggested_jurisdictions = ["DO", "CO"]
+
+        # Always ensure detected_locations is non-empty
+        if not detected_locations:
+            detected_locations.append({"country": "CO", "city": "Colombia", "department": "Nacional"})
 
         # 3. Volume / Limit & Location Allocation
         # Match explicit lead allocations per city (e.g. "Cali unas 50 y Barranquilla 40 y en todo Colombia otras 10")
@@ -580,6 +638,9 @@ class BriefParserService:
             "geographic_scope": geographic_scope,
             "geographic_ambiguity": geographic_ambiguity,
             "suggested_jurisdictions": suggested_jurisdictions,
+            "is_homonym": is_homonym,
+            "homonym_token": homonym_token,
+            "unsupported_jurisdiction": unsupported_jurisdiction,
             "limit": limit,
             "tier": tier,
             "tier_notice": tier_notice,

@@ -121,51 +121,69 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
   // Dynamic Geographic & Spatial Intent Detection from NL Brief
   const detectedGeo = useMemo(() => {
     if (!naturalBrief.trim()) {
-      return { country: null, city: null, isAmbiguous: false, scope: "metro_area", label: null };
+      return { country: null, city: null, isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: null };
     }
     const lower = naturalBrief.toLowerCase();
 
+    // 0. Detect unsupported jurisdictions (Chile, Mexico, Argentina, Peru, Spain)
+    if (/(santiago\s+de\s+chile|\bchile\b|\bm[eé]xico\b|\bcdmx\b|\bbuenos\s+aires\b|\bargentina\b|\blima\b|\bper[uú]\b|\bmadrid\b|\bespa[nñ]a\b)/i.test(lower)) {
+      const unsuppName = /(chile|santiago de chile)/i.test(lower) ? "Chile 🇨🇱" : /(m[eé]xico|cdmx)/i.test(lower) ? "México" : /(argentina|buenos aires)/i.test(lower) ? "Argentina" : /(per[uú]|lima)/i.test(lower) ? "Perú" : "España";
+      return { country: null, city: null, isAmbiguous: true, isHomonym: null, isUnsupported: true, unsupportedName: unsuppName, scope: "metro_area", label: null };
+    }
+
+    // 0.1 Detect solitary homonyms like 'Santiago'
+    if (/\bsantiago\b/i.test(lower)) {
+      if (/(santiago\s+de\s+cali|\bcali\b|valle\s+del\s+cauca)/i.test(lower)) {
+        return { country: "CO", city: "Cali", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Cali, Colombia 🇨🇴" };
+      }
+      if (/(santiago\s+de\s+los\s+caballeros|rep[uú]blica\s+dominicana|dominicana|\brd\b)/i.test(lower)) {
+        return { country: "DO", city: "Santiago de los Caballeros", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Santiago de los Caballeros, República Dominicana 🇩🇴" };
+      }
+      // Solitary ambiguous Santiago
+      return { country: null, city: null, isAmbiguous: true, isHomonym: "santiago", isUnsupported: false, unsupportedName: null, scope: "metro_area", label: null };
+    }
+
     // 1. Dominican Republic (including colloquial 'en todo republica', 'toda republica', 'RD')
     if (/(toda rep[uú]blica dominicana|todo rep[uú]blica dominicana|todo dominicana|toda dominicana|nivel nacional dominicana)/i.test(lower)) {
-      return { country: "DO", city: "Cobertura Nacional (República Dominicana)", isAmbiguous: false, scope: "national", label: "República Dominicana (Nacional) 🇩🇴" };
+      return { country: "DO", city: "Cobertura Nacional (República Dominicana)", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "national", label: "República Dominicana (Nacional) 🇩🇴" };
     }
     if (/(toda rep[uú]blica|todo rep[uú]blica|en todo rep[uú]blica|en toda rep[uú]blica|\brd\b|rep[uú]blica dominicana|santo domingo|piantini|naco|bella vista|gazcue|zona colonial)/i.test(lower)) {
       const city = lower.includes("santiago") ? "Santiago de los Caballeros" : lower.includes("punta cana") ? "Punta Cana" : "Santo Domingo";
-      return { country: "DO", city, isAmbiguous: false, scope: "metro_area", label: `${city}, República Dominicana 🇩🇴` };
+      return { country: "DO", city, isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: `${city}, República Dominicana 🇩🇴` };
     }
 
     // 2. Ecuador
     if (/(todo ecuador|toda ecuador|nivel nacional ecuador|cobertura nacional ecuador)/i.test(lower)) {
-      return { country: "EC", city: "Cobertura Nacional (Ecuador)", isAmbiguous: false, scope: "national", label: "Ecuador (Nacional) 🇪🇨" };
+      return { country: "EC", city: "Cobertura Nacional (Ecuador)", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "national", label: "Ecuador (Nacional) 🇪🇨" };
     }
     if (/(ecuador|quito|guayaquil|cumbay[aá]|tumbaco|samborond[oó]n|urdesa|cuenca|ambato|manta)/i.test(lower)) {
       const city = lower.includes("guayaquil") || lower.includes("samborond") ? "Guayaquil" : lower.includes("cuenca") ? "Cuenca" : "Quito";
-      return { country: "EC", city, isAmbiguous: false, scope: "metro_area", label: `${city}, Ecuador 🇪🇨` };
+      return { country: "EC", city, isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: `${city}, Ecuador 🇪🇨` };
     }
 
     // 3. Colombia
     if (/(toda colombia|todo colombia|todo el pa[ií]s|nivel nacional colombia|cobertura nacional colombia)/i.test(lower)) {
-      return { country: "CO", city: "Cobertura Nacional (Colombia)", isAmbiguous: false, scope: "national", label: "Colombia (Nacional) 🇨🇴" };
+      return { country: "CO", city: "Cobertura Nacional (Colombia)", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "national", label: "Colombia (Nacional) 🇨🇴" };
     }
     if (/(medellin|medellín|el poblado|poblado|laureles|bel[eé]n|envigado|itag[uü][ií]|bello|rionegro)/i.test(lower)) {
-      return { country: "CO", city: "Medellín", isAmbiguous: false, scope: "metro_area", label: "Medellín, Colombia 🇨🇴" };
+      return { country: "CO", city: "Medellín", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Medellín, Colombia 🇨🇴" };
     }
     if (/(bogota|bogotá|chapinero|usaqu[eé]n|chic[oó]|suba|fontib[oó]n|calle 100|calle 72|calle 26)/i.test(lower)) {
-      return { country: "CO", city: "Bogotá", isAmbiguous: false, scope: "metro_area", label: "Bogotá D.C., Colombia 🇨🇴" };
+      return { country: "CO", city: "Bogotá", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Bogotá D.C., Colombia 🇨🇴" };
     }
-    if (lower.includes("cali")) return { country: "CO", city: "Cali", isAmbiguous: false, scope: "metro_area", label: "Cali, Colombia 🇨🇴" };
-    if (lower.includes("barranquilla")) return { country: "CO", city: "Barranquilla", isAmbiguous: false, scope: "metro_area", label: "Barranquilla, Colombia 🇨🇴" };
-    if (lower.includes("cartagena")) return { country: "CO", city: "Cartagena", isAmbiguous: false, scope: "metro_area", label: "Cartagena, Colombia 🇨🇴" };
-    if (lower.includes("bucaramanga")) return { country: "CO", city: "Bucaramanga", isAmbiguous: false, scope: "metro_area", label: "Bucaramanga, Colombia 🇨🇴" };
-    if (lower.includes("pereira")) return { country: "CO", city: "Pereira", isAmbiguous: false, scope: "metro_area", label: "Pereira, Colombia 🇨🇴" };
-    if (lower.includes("manizales")) return { country: "CO", city: "Manizales", isAmbiguous: false, scope: "metro_area", label: "Manizales, Colombia 🇨🇴" };
+    if (lower.includes("cali")) return { country: "CO", city: "Cali", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Cali, Colombia 🇨🇴" };
+    if (lower.includes("barranquilla")) return { country: "CO", city: "Barranquilla", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Barranquilla, Colombia 🇨🇴" };
+    if (lower.includes("cartagena")) return { country: "CO", city: "Cartagena", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Cartagena, Colombia 🇨🇴" };
+    if (lower.includes("bucaramanga")) return { country: "CO", city: "Bucaramanga", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Bucaramanga, Colombia 🇨🇴" };
+    if (lower.includes("pereira")) return { country: "CO", city: "Pereira", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Pereira, Colombia 🇨🇴" };
+    if (lower.includes("manizales")) return { country: "CO", city: "Manizales", isAmbiguous: false, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: "Manizales, Colombia 🇨🇴" };
 
     // Ambiguity detection
     if (/(republica|república|el pa[ií]s|nacional)/i.test(lower)) {
-      return { country: null, city: null, isAmbiguous: true, scope: "national", label: null };
+      return { country: null, city: null, isAmbiguous: true, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "national", label: null };
     }
 
-    return { country: null, city: null, isAmbiguous: naturalBrief.trim().length >= 12, scope: "metro_area", label: null };
+    return { country: null, city: null, isAmbiguous: naturalBrief.trim().length >= 12, isHomonym: null, isUnsupported: false, unsupportedName: null, scope: "metro_area", label: null };
   }, [naturalBrief]);
 
   useEffect(() => {
@@ -614,108 +632,218 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
                   </div>
                 )}
 
-                {/* Geographic Disambiguation Card */}
+                {/* Geographic Disambiguation & Homonym Resolution Card */}
                 {(!selectedCountry || !selectedCity || detectedGeo.isAmbiguous) && naturalBrief.trim().length >= 4 && (
                   <div
                     style={{
                       marginTop: 12,
                       padding: "12px 14px",
                       borderRadius: 10,
-                      background: "rgba(245, 158, 11, 0.08)",
-                      border: "1px solid rgba(245, 158, 11, 0.3)",
+                      background: detectedGeo.isUnsupported ? "rgba(239, 68, 68, 0.08)" : "rgba(245, 158, 11, 0.08)",
+                      border: detectedGeo.isUnsupported ? "1px solid rgba(239, 68, 68, 0.3)" : "1px solid rgba(245, 158, 11, 0.3)",
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                      <MapPin style={{ width: 16, height: 16, color: "#f59e0b", flexShrink: 0 }} />
-                      <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "#fef3c7" }}>
-                        {isEn ? "Which country / jurisdiction should we audit?" : "¿En qué país o jurisdicción buscas prospectos?"}
-                      </span>
-                    </div>
-                    <p style={{ fontSize: "0.75rem", color: "#d1d5db", margin: "0 0 10px 0" }}>
-                      {isEn
-                        ? "Select your target market so we query the official commercial registry and verify real active companies:"
-                        : "Selecciona el mercado objetivo para auditar el registro mercantil correspondiente y certificar empresas activas:"}
-                    </p>
+                    {detectedGeo.isUnsupported ? (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                          <AlertCircle style={{ width: 16, height: 16, color: "#f87171", flexShrink: 0 }} />
+                          <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "#fca5a5" }}>
+                            {isEn
+                              ? `Coverage for ${detectedGeo.unsupportedName || "this market"} is in development`
+                              : `Cobertura para ${detectedGeo.unsupportedName || "este mercado"} en fase de integración`}
+                          </span>
+                        </div>
+                        <p style={{ fontSize: "0.75rem", color: "#cbd5e1", margin: "0 0 10px 0" }}>
+                          {isEn
+                            ? "Michito currently operates with certified live access to official commercial registries in Colombia 🇨🇴, Dominican Republic 🇩🇴, and Ecuador 🇪🇨. Please select an available market below:"
+                            : "Michito opera actualmente con conexión certificada en vivo a los registros oficiales de Colombia 🇨🇴, República Dominicana 🇩🇴 y Ecuador 🇪🇨. Selecciona uno de nuestros mercados disponibles:"}
+                        </p>
+                      </>
+                    ) : detectedGeo.isHomonym === "santiago" ? (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                          <MapPin style={{ width: 16, height: 16, color: "#f59e0b", flexShrink: 0 }} />
+                          <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "#fef3c7" }}>
+                            {isEn ? "Which 'Santiago' should we audit?" : "¿A cuál 'Santiago' te refieres en tu búsqueda?"}
+                          </span>
+                        </div>
+                        <p style={{ fontSize: "0.75rem", color: "#d1d5db", margin: "0 0 10px 0" }}>
+                          {isEn
+                            ? "We detected 'Santiago' in your brief. Please confirm your target city among our active official registries:"
+                            : "Detectamos 'Santiago' en tu requerimiento. Por favor confirma la ciudad objetivo entre nuestros registros oficiales:"}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                          <MapPin style={{ width: 16, height: 16, color: "#f59e0b", flexShrink: 0 }} />
+                          <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "#fef3c7" }}>
+                            {isEn ? "Which country / jurisdiction should we audit?" : "¿En qué país o jurisdicción buscas prospectos?"}
+                          </span>
+                        </div>
+                        <p style={{ fontSize: "0.75rem", color: "#d1d5db", margin: "0 0 10px 0" }}>
+                          {isEn
+                            ? "Select your target market so we query the official commercial registry and verify real active companies:"
+                            : "Selecciona el mercado objetivo para auditar el registro mercantil correspondiente y certificar empresas activas:"}
+                        </p>
+                      </>
+                    )}
+
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCountry("DO");
-                          setSelectedCity(naturalBrief.toLowerCase().includes("santiago") ? "Santiago de los Caballeros" : "Santo Domingo");
-                          setExplicitGeoConfirmed(true);
-                          if (step1Error) setStep1Error(null);
-                        }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          padding: "6px 12px",
-                          borderRadius: 8,
-                          background: selectedCountry === "DO" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
-                          border: selectedCountry === "DO" ? "1px solid #38bdf8" : "1px solid #334155",
-                          color: "#f8fafc",
-                          fontSize: "0.8rem",
-                          cursor: "pointer",
-                          fontWeight: 500,
-                        }}
-                      >
-                        <span>🇩🇴 República Dominicana</span>
-                        <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Santo Domingo)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCountry("CO");
-                          const bLow = naturalBrief.toLowerCase();
-                          const city = bLow.includes("medellin") || bLow.includes("medellín") || bLow.includes("poblado") ? "Medellín" : "Bogotá";
-                          setSelectedCity(city);
-                          setExplicitGeoConfirmed(true);
-                          if (step1Error) setStep1Error(null);
-                        }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          padding: "6px 12px",
-                          borderRadius: 8,
-                          background: selectedCountry === "CO" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
-                          border: selectedCountry === "CO" ? "1px solid #38bdf8" : "1px solid #334155",
-                          color: "#f8fafc",
-                          fontSize: "0.8rem",
-                          cursor: "pointer",
-                          fontWeight: 500,
-                        }}
-                      >
-                        <span>🇨🇴 Colombia</span>
-                        <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Medellín / Bogotá)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedCountry("EC");
-                          const bLow = naturalBrief.toLowerCase();
-                          const city = bLow.includes("guayaquil") ? "Guayaquil" : "Quito";
-                          setSelectedCity(city);
-                          setExplicitGeoConfirmed(true);
-                          if (step1Error) setStep1Error(null);
-                        }}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                          padding: "6px 12px",
-                          borderRadius: 8,
-                          background: selectedCountry === "EC" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
-                          border: selectedCountry === "EC" ? "1px solid #38bdf8" : "1px solid #334155",
-                          color: "#f8fafc",
-                          fontSize: "0.8rem",
-                          cursor: "pointer",
-                          fontWeight: 500,
-                        }}
-                      >
-                        <span>🇪🇨 Ecuador</span>
-                        <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Quito / Guayaquil)</span>
-                      </button>
+                      {detectedGeo.isHomonym === "santiago" ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCountry("DO");
+                              setSelectedCity("Santiago de los Caballeros");
+                              setExplicitGeoConfirmed(true);
+                              if (step1Error) setStep1Error(null);
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "6px 12px",
+                              borderRadius: 8,
+                              background: selectedCountry === "DO" && selectedCity.includes("Santiago") ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                              border: selectedCountry === "DO" && selectedCity.includes("Santiago") ? "1px solid #38bdf8" : "1px solid #334155",
+                              color: "#f8fafc",
+                              fontSize: "0.8rem",
+                              cursor: "pointer",
+                              fontWeight: 500,
+                            }}
+                          >
+                            <span>🇩🇴 Santiago de los Caballeros</span>
+                            <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Rep. Dominicana)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCountry("CO");
+                              setSelectedCity("Cali");
+                              setExplicitGeoConfirmed(true);
+                              if (step1Error) setStep1Error(null);
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "6px 12px",
+                              borderRadius: 8,
+                              background: selectedCountry === "CO" && selectedCity === "Cali" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                              border: selectedCountry === "CO" && selectedCity === "Cali" ? "1px solid #38bdf8" : "1px solid #334155",
+                              color: "#f8fafc",
+                              fontSize: "0.8rem",
+                              cursor: "pointer",
+                              fontWeight: 500,
+                            }}
+                          >
+                            <span>🇨🇴 Santiago de Cali</span>
+                            <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Colombia)</span>
+                          </button>
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "6px 12px",
+                              borderRadius: 8,
+                              background: "#0f172a",
+                              border: "1px dashed #475569",
+                              color: "#64748b",
+                              fontSize: "0.8rem",
+                              cursor: "not-allowed",
+                            }}
+                            title="Próximamente disponible"
+                          >
+                            <span>🇨🇱 Santiago de Chile</span>
+                            <span style={{ fontSize: "0.7rem", color: "#64748b" }}>(Próximamente)</span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCountry("DO");
+                              setSelectedCity(naturalBrief.toLowerCase().includes("santiago") ? "Santiago de los Caballeros" : "Santo Domingo");
+                              setExplicitGeoConfirmed(true);
+                              if (step1Error) setStep1Error(null);
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "6px 12px",
+                              borderRadius: 8,
+                              background: selectedCountry === "DO" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                              border: selectedCountry === "DO" ? "1px solid #38bdf8" : "1px solid #334155",
+                              color: "#f8fafc",
+                              fontSize: "0.8rem",
+                              cursor: "pointer",
+                              fontWeight: 500,
+                            }}
+                          >
+                            <span>🇩🇴 República Dominicana</span>
+                            <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Santo Domingo)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCountry("CO");
+                              const bLow = naturalBrief.toLowerCase();
+                              const city = bLow.includes("medellin") || bLow.includes("medellín") || bLow.includes("poblado") ? "Medellín" : "Bogotá";
+                              setSelectedCity(city);
+                              setExplicitGeoConfirmed(true);
+                              if (step1Error) setStep1Error(null);
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "6px 12px",
+                              borderRadius: 8,
+                              background: selectedCountry === "CO" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                              border: selectedCountry === "CO" ? "1px solid #38bdf8" : "1px solid #334155",
+                              color: "#f8fafc",
+                              fontSize: "0.8rem",
+                              cursor: "pointer",
+                              fontWeight: 500,
+                            }}
+                          >
+                            <span>🇨🇴 Colombia</span>
+                            <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Medellín / Bogotá)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCountry("EC");
+                              const bLow = naturalBrief.toLowerCase();
+                              const city = bLow.includes("guayaquil") ? "Guayaquil" : "Quito";
+                              setSelectedCity(city);
+                              setExplicitGeoConfirmed(true);
+                              if (step1Error) setStep1Error(null);
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
+                              padding: "6px 12px",
+                              borderRadius: 8,
+                              background: selectedCountry === "EC" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                              border: selectedCountry === "EC" ? "1px solid #38bdf8" : "1px solid #334155",
+                              color: "#f8fafc",
+                              fontSize: "0.8rem",
+                              cursor: "pointer",
+                              fontWeight: 500,
+                            }}
+                          >
+                            <span>🇪🇨 Ecuador</span>
+                            <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Quito / Guayaquil)</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}

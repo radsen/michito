@@ -97,3 +97,46 @@ def test_parse_brief_missing_geography_ambiguity_flag(parser):
     assert "DO" in res["suggested_jurisdictions"]
     assert "CO" in res["suggested_jurisdictions"]
     assert "EC" in res["suggested_jurisdictions"]
+
+
+def test_parse_brief_solitary_santiago_homonym(parser):
+    # Solitary 'Santiago' must be flagged as ambiguous homonym between DO and CO
+    query = "Empresas de software y telecomunicaciones en Santiago"
+    res = parser.parse_brief(query, force_fallback=True)
+    assert res["is_homonym"] is True
+    assert res["homonym_token"] == "santiago"
+    assert res["geographic_ambiguity"] is True
+    assert "DO" in res["suggested_jurisdictions"]
+    assert "CO" in res["suggested_jurisdictions"]
+
+
+def test_parse_brief_explicit_santiago_de_cali(parser):
+    query = "Empresas de confección en Santiago de Cali"
+    res = parser.parse_brief(query, force_fallback=True)
+    assert res["country"] == "CO"
+    assert res["city"] == "Cali"
+    assert res["is_homonym"] is False
+
+
+def test_parse_brief_explicit_santiago_de_los_caballeros(parser):
+    query = "Distribuidores de ferretería en Santiago de los Caballeros"
+    res = parser.parse_brief(query, force_fallback=True)
+    assert res["country"] == "DO"
+    assert "Santiago" in res["city"]
+    assert res["is_homonym"] is False
+
+
+def test_parse_brief_unsupported_jurisdiction_santiago_de_chile(parser):
+    query = "Proveedores de empaques en Santiago de Chile"
+    res = parser.parse_brief(query, force_fallback=True)
+    assert res["unsupported_jurisdiction"] is not None
+    assert "Chile" in res["unsupported_jurisdiction"]["name"]
+    assert res["geographic_ambiguity"] is True
+
+
+def test_parse_brief_unsupported_jurisdiction_mexico(parser):
+    query = "Fabricantes de calzado en CDMX Mexico"
+    res = parser.parse_brief(query, force_fallback=True)
+    assert res["unsupported_jurisdiction"] is not None
+    assert "México" in res["unsupported_jurisdiction"]["name"]
+    assert res["geographic_ambiguity"] is True
