@@ -118,7 +118,8 @@ def main():
     )
     args = parser.parse_args()
 
-    country_list = [c.strip().upper() for c in args.countries.split(",") if c.strip()]
+    import re
+    country_list = [c.strip().upper() for c in re.split(r"[,;:|\s]+", args.countries) if c.strip()]
     ok = run_nightly_prewarm(
         countries=country_list,
         limit_per_city=args.limit_per_city,
