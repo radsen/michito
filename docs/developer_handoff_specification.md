@@ -364,4 +364,46 @@ Cached lead data decays according to differentiated lifespans:
 3. **Direct Mobile & MX Deliverability**: 60 days TTL.
 4. **Just-In-Time (JIT) Verification**: At order fulfillment time, for any cached record older than 60 days, Michito executes a 50ms async non-blocking DNS MX verification check. If deliverable, `verified_at` is updated to current timestamp; if undeliverable, the stale record is discarded and freshly harvested.
 
+---
+
+## 9. Strategic Enhancements & Zero-Drop Reliability Architecture
+
+Michito incorporates five major architectural pillars designed to eliminate silent geographic defaulting, maximize deliverable lead volume in niche queries, and protect fulfillment performance:
+
+### 9.1 Explicit Spatial Disambiguation & Geographic Integrity
+- **Homonym Disambiguation**: Resolves ambiguous locations (e.g. solitary "Santiago") by requiring explicit confirmation: Santiago de Cali 🇨🇴 vs. Santiago de los Caballeros 🇩🇴.
+- **Unsupported Jurisdiction Boundaries**: Detects requests for out-of-scope countries (Chile 🇨🇱, Mexico, Argentina, Peru, Spain), immediately notifying the buyer with supported coverage options (Colombia 🇨🇴, Dominican Republic 🇩🇴, Ecuador 🇪🇨) instead of silently defaulting.
+- **Client Blank State**: Step 1 in the wizard starts completely unselected, forcing explicit intent confirmation via 1-click geographic chips.
+
+### 9.2 Autonomous Website Contact Extractor
+- When a company entity is discovered in statutory registries, the engine asynchronously crawls common corporate contact endpoints:
+  `{domain}/contacto`, `{domain}/contactenos`, `{domain}/nosotros`, `{domain}/contact-us`.
+- Identifies direct procurement/commercial emails (`ventas@`, `comercial@`, `contacto@`, `compras@`) and mobile numbers (+57 3xx, +1 809/829/849, +593 9xx).
+- Automatically converts landline PBX records into direct WhatsApp outreach channels when mobile numbers are validated.
+
+### 9.3 Dynamic Concentric Geolocation Engine
+- For ultra-niche queries (e.g. specialized medical equipment or industrial rigging) where a single city's universe is small, Michito automatically cascades across concentric rings:
+  - **Ring 0 (Exact City Match)**: Sourced within the requested municipality.
+  - **Ring 1 (Metropolitan Area Match)**: Extends up to 25 km into contiguous valley municipalities (e.g., Medellín -> Envigado, Itagüí, Sabaneta, Bello).
+  - **Ring 2 (Regional Expansion Match)**: Broadens across department/provincial hubs.
+  - **National Match**: Sourced from nationwide verified distributors if local inventory is exhausted.
+- Every lead in CSV, Excel (.xlsx), and Web Teasers is tagged with its fulfillment match type and concentric ring badge.
+
+### 9.4 Token-Bucket Rate Limiter & Circuit Breaker
+- **DGCP 🇩🇴 Limiter**: Strictly capped at 0.9 requests/second (54 req/min) to respect the DGCP 60 req/min firewall threshold.
+- **SECOP SODA 🇨🇴 Limiter**: Managed at 5.0 requests/second with burst handling.
+- **Self-Healing Circuit Breaker**: State-machine (`CLOSED`, `OPEN`, `HALF_OPEN`) that immediately trips upon HTTP 429 and enters a 20–30s cooldown before safely probing for recovery, preventing catastrophic batch failures.
+
+### 9.5 Buyer Geographic Scope Selector & Fair Billing Visualizer
+- **Scope Selector in Wizard (Step 2)**: Buyers choose their expansion preference:
+  - *Strict Municipality (`strict_city`)*: Strict city boundaries; halts if local verified inventory is smaller than batch.
+  - *Metropolitan Valley (`metro_area` — Recommended)*: Expands up to 25 km radius.
+  - *National Expansion (`national`)*: Maximum volume across nationwide verified suppliers.
+- **Dispute-Protected Fair Billing**: Zero percentage or "100% guarantee" marketing claims. When a niche order yields fewer leads than requested, an interactive invoice adjustment visually credits unfilled volume automatically so buyers only pay for verified accounts delivered.
+
+### 9.6 Off-Peak Nightly Pre-Warming Engine
+- Containerized Cloud Run Job (`michito-cache-prewarmer`) triggered by Google Cloud Scheduler daily at **2:00 AM America/Bogota COT (`0 2 * * *`)**.
+- Pre-populates the Cloud SQL PostgreSQL Lakehouse mirror across top commercial hubs in 🇨🇴, 🇩🇴, and 🇪🇨 with live registry standing, website audit data, and verified MX hostnames, dropping daytime order execution times from 90s to under 5s.
+
+
 

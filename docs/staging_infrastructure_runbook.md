@@ -190,6 +190,17 @@ echo -n "[REDACTED_GEMINI_API_KEY]" | \
   gcloud secrets create GEMINI_API_KEY --data-file=- --project=michito-staging
 ```
 
+### 7.4 Public Procurement Registry Tokens
+```bash
+# Socrata Application Token for Colombia 🇨🇴 SECOP II SODA API
+echo -n "[REDACTED_SECOP_APP_TOKEN]" | \
+  gcloud secrets create SECOP_APP_TOKEN --data-file=- --project=michito-staging
+
+# General Directorate of Public Procurement (DGCP) Token for Dominican Republic 🇩🇴
+echo -n "[REDACTED_DGCP_API_KEY]" | \
+  gcloud secrets create DGCP_API_KEY --data-file=- --project=michito-staging
+```
+
 ---
 
 ## 8. IAM Role Bindings & Permissions
@@ -454,5 +465,52 @@ python backend/scripts/migrate_relational_taxonomy.py --db-url="postgresql+psyco
 
 ### 16.3 Production Live SODA API Configuration
 Staging and production containers run with `SODA_USE_LIVE_API=true` injected via `deploy.sh`. This enables live querying against official government SODA endpoints (SECOP II, Supersociedades) with SODA `$offset` pagination ladders and concentric metropolitan valley expansions.
+
+---
+
+## 17. Registry Cache Pre-Warming & Nightly Cloud Scheduler
+
+Michito includes an autonomous, off-peak registry cache pre-warming engine to ensure daytime customer orders resolve in under 5 seconds directly from the Cloud SQL Lakehouse mirror, completely bypassing government API rate limits (e.g. DGCP 🇩🇴 60 req/min limit).
+
+### 17.1 Automated Setup Script
+Run the automated deployment script to deploy both the Cloud Run Job and Cloud Scheduler cron trigger in a single command:
+```bash
+# Deploy pre-warmer and scheduler to staging
+./scripts/setup_prewarm_scheduler.sh staging
+
+# Or for production
+./scripts/setup_prewarm_scheduler.sh prod
+```
+
+### 17.2 Cloud Run Job Specification (`michito-cache-prewarmer`)
+* **Entrypoint**: `python -m src.entrypoints.workers.prewarm_job_runner`
+* **Target Commercial Hubs**:
+  * 🇨🇴 Colombia: Medellín, Bogotá, Cali, Barranquilla, Bucaramanga
+  * 🇩🇴 Dominican Republic: Santo Domingo, Santiago de los Caballeros
+  * 🇪🇨 Ecuador: Quito, Guayaquil, Cuenca
+* **Tasks**: 1 task, 2 vCPU, 2 GiB memory, 3600s timeout.
+* **Secrets Mounted**: `DATABASE_URL`, `SECOP_APP_TOKEN`, `DGCP_API_KEY`.
+
+### 17.3 Cloud Scheduler Trigger Specification (`michito-nightly-prewarm-staging`)
+* **Schedule**: `0 2 * * *` (2:00 AM daily, `America/Bogota` COT).
+* **Target URI**: `https://us-central1-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/michito-staging/jobs/michito-cache-prewarmer:run`
+* **HTTP Method**: `POST`
+* **Auth**: OAuth token using Compute Engine default service account with `roles/run.invoker`.
+
+### 17.4 Manual On-Demand Execution
+To trigger a pre-warming run manually in staging without waiting for the 2:00 AM schedule:
+```bash
+# Execute job on-demand
+gcloud run jobs execute michito-cache-prewarmer \
+  --project=michito-staging \
+  --region=us-central1
+
+# Stream real-time pre-warming logs
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="michito-cache-prewarmer"' \
+  --project=michito-staging \
+  --limit=40 \
+  --format="value(textPayload)"
+```
+
 
 
