@@ -1183,6 +1183,12 @@ class GenerateProspectsUseCase:
             harvest_time_total += t_harv_elapsed
             print(f"   Retrieved {len(raw_candidates)} candidate entities in {target_city} ({t_harv_elapsed:.2f}s).")
 
+            # Fast concurrent website audit & contact extraction fan-out
+            try:
+                web_auditor.batch_audit_and_extract(raw_candidates, max_workers=8)
+            except Exception as b_err:
+                print(f"[GenerateProspects] Batch website audit warning: {b_err}")
+
             t_verif_city_start = time.time()
             for item in raw_candidates:
                 total_candidates_scanned += 1
@@ -1227,23 +1233,35 @@ class GenerateProspectsUseCase:
                     candidate_domain = email.split("@")[1].strip().lower()
                     candidate_url = f"https://www.{candidate_domain}"
 
-                if is_missing_contact and candidate_url:
+                if candidate_url:
                     try:
-                        audit_res = web_auditor.audit(candidate_url, company_name)
-                        extracted = getattr(web_auditor, "last_extracted_contacts", {})
-                        if isinstance(extracted, dict):
-                            ok_site = audit_res[0] if isinstance(audit_res, (list, tuple)) and len(audit_res) >= 1 else False
-                            if ok_site:
-                                p_phone = extracted.get("primary_phone")
-                                if isinstance(p_phone, str) and len(digits_phone) < 7:
-                                    phone = p_phone
-                                    item["phone"] = phone
-                                    item["phone_type"] = "CORPORATE_WHATSAPP" if extracted.get("whatsapp") else "WEBSITE_SCRAPED"
-                                    digits_phone = re.sub(r"\D", "", phone)
-                                p_email = extracted.get("primary_email")
-                                if isinstance(p_email, str) and (not email or "@" not in email):
-                                    email = p_email
-                                    item["email"] = email
+                        ok_site, audited_url, audit_note, extracted = web_auditor.audit_and_extract(candidate_url, company_name)
+                        if ok_site and isinstance(extracted, dict):
+                            # Store multi-contact data
+                            item["additional_emails"] = extracted.get("additional_emails", [])
+                            item["additional_phones"] = extracted.get("additional_phones", [])
+                            item["sales_emails"] = extracted.get("sales_emails", [])
+                            item["procurement_emails"] = extracted.get("procurement_emails", [])
+                            if extracted.get("whatsapp"):
+                                item["whatsapp"] = extracted["whatsapp"]
+                            item["contact_source"] = "Website Contact Crawler" if (extracted.get("emails") or extracted.get("phones")) else "Official Commercial Registry"
+
+                            # Enrich phone if missing or invalid
+                            p_phone = extracted.get("primary_phone")
+                            if isinstance(p_phone, str) and len(digits_phone) < 7:
+                                phone = p_phone
+                                item["phone"] = phone
+                                item["phone_type"] = "CORPORATE_WHATSAPP" if extracted.get("whatsapp") else "WEBSITE_SCRAPED"
+                                digits_phone = re.sub(r"\D", "", phone)
+
+                            # Enrich email if missing, invalid, or external statutory/accounting inbox
+                            p_email = (extracted.get("sales_emails") or [None])[0] or extracted.get("primary_email")
+                            is_statutory = any(p in email.lower() for p in ("notificacion", "notificaciones@", "facturacion@", "contabilidad@", "juridico@", "abogado", "revisor"))
+                            if isinstance(p_email, str) and (not email or "@" not in email or is_statutory):
+                                if email and email != p_email and email not in item.get("additional_emails", []):
+                                    item.setdefault("additional_emails", []).append(email)
+                                email = p_email
+                                item["email"] = email
                     except Exception:
                         pass
 
@@ -1574,6 +1592,12 @@ class GenerateProspectsUseCase:
                     "hiring_xray_url": hiring_xray,
                     "expansion_flag": expansion_flag,
                     "is_cached_statutory": item.get("is_cached_statutory", False),
+                    "additional_emails": item.get("additional_emails", []),
+                    "additional_phones": item.get("additional_phones", []),
+                    "sales_emails": item.get("sales_emails", []),
+                    "procurement_emails": item.get("procurement_emails", []),
+                    "whatsapp_number": item.get("whatsapp", ""),
+                    "contact_source": item.get("contact_source", "Official Commercial Registry"),
                 }
 
                 all_selected.append(lead_record)

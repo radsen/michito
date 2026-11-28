@@ -1160,6 +1160,13 @@ class SqlOrderAdapter:
                 if v and "@" in v and len(v) >= 5:
                     emails_to_persist.add(v)
 
+            # Include additional scraped/enriched emails
+            for list_key in ("additional_emails", "sales_emails", "procurement_emails", "executive_emails"):
+                for em in lead.get(list_key, []):
+                    em_clean = (em or "").strip().lower()
+                    if em_clean and "@" in em_clean and len(em_clean) >= 5:
+                        emails_to_persist.add(em_clean)
+
             for e_val in emails_to_persist:
                 channel_email_id = f"CH_EMAIL_{e_val}"
                 if len(channel_email_id) > 64:
@@ -1226,13 +1233,24 @@ class SqlOrderAdapter:
                     ))
 
             phones_to_persist = set()
-            for k in ("phone", "representative_phone", "whatsapp", "direct_mobile_phone"):
+            for k in ("phone", "representative_phone", "whatsapp", "direct_mobile_phone", "whatsapp_number"):
                 v = (lead.get(k) or "").strip()
                 d = re.sub(r"\D", "", v)
                 if d and len(d) >= 7:
-                    phones_to_persist.add((d, v, k == "whatsapp"))
+                    phones_to_persist.add((d, v, k in ("whatsapp", "whatsapp_number")))
 
+            # Include additional scraped/enriched phones
+            for p_val in lead.get("additional_phones", []):
+                p_str = (p_val or "").strip()
+                d = re.sub(r"\D", "", p_str)
+                if d and len(d) >= 7:
+                    phones_to_persist.add((d, p_str, "whatsapp" in p_str.lower()))
+
+            seen_phone_channel_ids = set()
             for digits_phone, raw_phone, is_wa in phones_to_persist:
+                if digits_phone in seen_phone_channel_ids:
+                    continue
+                seen_phone_channel_ids.add(digits_phone)
                 channel_phone_id = f"CH_PHONE_{country}_{digits_phone}"
                 if len(channel_phone_id) > 64:
                     channel_phone_id = f"CH_PH_{hashlib.md5(channel_phone_id.encode()).hexdigest()}"
@@ -1240,8 +1258,19 @@ class SqlOrderAdapter:
                 if not ch_phone:
                     ch_phone = session.query(ContactChannelModel).filter_by(normalized_value=digits_phone).first()
 
-                clean_digits = digits_phone[2:] if (digits_phone.startswith("57") and len(digits_phone) == 12) else digits_phone
-                is_mobile = clean_digits.startswith("3") and len(clean_digits) == 10 if country == "CO" else is_wa
+                clean_digits = digits_phone
+                if country == "CO":
+                    clean_digits = digits_phone[2:] if (digits_phone.startswith("57") and len(digits_phone) == 12) else digits_phone
+                    is_mobile = clean_digits.startswith("3") and len(clean_digits) == 10
+                elif country == "DO":
+                    clean_digits = digits_phone[1:] if (digits_phone.startswith("1") and len(digits_phone) == 11) else digits_phone
+                    is_mobile = clean_digits[:3] in ("809", "829", "849")
+                elif country == "EC":
+                    clean_digits = digits_phone[3:] if (digits_phone.startswith("593") and len(digits_phone) == 12) else digits_phone
+                    is_mobile = clean_digits.startswith("9") and len(clean_digits) == 9
+                else:
+                    is_mobile = is_wa
+
                 p_type = "whatsapp_channel" if is_wa else ("mobile_phone" if is_mobile else "landline_pbx")
 
                 if not ch_phone:

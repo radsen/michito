@@ -9,7 +9,8 @@ import re
 import ssl
 import urllib.parse
 import urllib.request
-from typing import Tuple, Dict, Any, Optional
+from typing import Tuple, Dict, Any, Optional, List, Set
+import concurrent.futures
 
 PARKING_SIGNATURES = [
     r"future home of something",
@@ -47,9 +48,11 @@ class WebsiteAuditor:
         self.last_extracted_contacts: Dict[str, Any] = {}
 
     @staticmethod
-    def extract_contacts_from_html(html: str, target_domain: str = "") -> Dict[str, Any]:
+    def extract_contacts_from_html(html: str, target_domain: str = "", country_hint: str = "CO") -> Dict[str, Any]:
         """
         Extracts corporate emails, WhatsApp links, and direct telephone numbers from raw HTML.
+        Categorizes inboxes by commercial intent (sales, procurement, executive, general)
+        and normalizes multi-country phone numbers across Colombia 🇨🇴, Dominican Republic 🇩🇴, and Ecuador 🇪🇨.
         Filters out static asset files, third-party libraries, and boilerplate placeholders.
         """
         contacts: Dict[str, Any] = {
@@ -58,63 +61,98 @@ class WebsiteAuditor:
             "whatsapp": "",
             "primary_email": None,
             "primary_phone": None,
+            "sales_emails": [],
+            "procurement_emails": [],
+            "executive_emails": [],
+            "general_emails": [],
+            "additional_emails": [],
+            "additional_phones": [],
+            "mobile_phones": [],
+            "landline_phones": [],
         }
         if not html:
             return contacts
 
         # 1. WhatsApp extraction (highest intent)
-        wa_match = re.search(r"(?:wa\.me/|api\.whatsapp\.com/send\?phone=|\+?whatsapp[^\d]{0,5})([0-9]{10,14})", html, flags=re.IGNORECASE)
-        if not wa_match:
-            wa_href = re.search(r'href=["\'](?:https?://)?wa\.me/([0-9]+)', html, flags=re.IGNORECASE)
-            if wa_href:
-                wa_match = wa_href
+        wa_patterns = [
+            r"(?:wa\.me/|api\.whatsapp\.com/send\?(?:[^\"'>]*&)?phone=|\+?whatsapp[^\d]{0,5})([0-9]{10,14})",
+            r'href=["\'](?:https?://)?wa\.me/([0-9]+)',
+            r'href=["\'](?:https?://)?api\.whatsapp\.com/send\?(?:[^"\'>]*&)?phone=([0-9]+)',
+            r'data-phone=["\'](\+?[0-9]{10,14})["\']',
+            r'data-whatsapp=["\'](\+?[0-9]{10,14})["\']',
+        ]
+        wa_num = None
+        for pat in wa_patterns:
+            m = re.search(pat, html, flags=re.IGNORECASE)
+            if m:
+                raw_cand = m.group(1).strip().lstrip("+")
+                if len(raw_cand) >= 10:
+                    wa_num = raw_cand
+                    break
 
-        if wa_match:
-            wa_num = wa_match.group(1).strip()
-            if len(wa_num) >= 10:
-                contacts["whatsapp"] = f"+{wa_num}" if not wa_num.startswith("+") else wa_num
-                contacts["phones"].append(contacts["whatsapp"])
-                contacts["primary_phone"] = contacts["whatsapp"]
+        if wa_num:
+            formatted_wa = f"+{wa_num}"
+            contacts["whatsapp"] = formatted_wa
+            if formatted_wa not in contacts["phones"]:
+                contacts["phones"].append(formatted_wa)
+            if formatted_wa not in contacts["mobile_phones"]:
+                contacts["mobile_phones"].append(formatted_wa)
+            contacts["primary_phone"] = formatted_wa
 
-        # 2. Email extraction
+        # 2. Email extraction & Intent classification
         raw_emails = re.findall(r"\b[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+\b", html)
         invalid_email_tokens = (
             "example.com", "domain.com", "email.com", "yourname", "test.com",
             ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js",
             "wixpress", "sentry", "cloudflare", "bootstrap", "schema.org", "w3.org",
-            "wordpress", "shopify", "elementor", "google", "apple", "facebook"
+            "wordpress", "shopify", "elementor", "google", "apple", "facebook",
+            "twimg", "gravatar", "github", "hubspot"
         )
-        seen_emails = set()
+        seen_emails: Set[str] = set()
         for em in raw_emails:
             em_clean = em.lower().strip().rstrip(".")
             if any(inv in em_clean for inv in invalid_email_tokens):
                 continue
-            if em_clean.startswith(("u00", "xxx", "user@", "name@", "info@domain")):
+            if em_clean.startswith(("u00", "xxx", "user@", "name@", "info@domain", "email@")):
                 continue
             if em_clean not in seen_emails:
                 seen_emails.add(em_clean)
                 contacts["emails"].append(em_clean)
 
+                # Intent classification
+                if any(em_clean.startswith(p) for p in ("ventas@", "comercial@", "cotizacion@", "cotizaciones@", "pedidos@", "sales@")):
+                    contacts["sales_emails"].append(em_clean)
+                elif any(em_clean.startswith(p) for p in ("compras@", "proveedores@", "licitaciones@", "adquisiciones@", "procurement@")):
+                    contacts["procurement_emails"].append(em_clean)
+                elif any(em_clean.startswith(p) for p in ("gerencia@", "direccion@", "director@", "presidencia@", "ceo@")):
+                    contacts["executive_emails"].append(em_clean)
+                else:
+                    contacts["general_emails"].append(em_clean)
+
         # Prioritize matching domain emails if available
+        domain_matched = []
         if target_domain:
             t_dom = target_domain.lower().replace("www.", "")
             domain_matched = [e for e in contacts["emails"] if t_dom in e]
-            if domain_matched:
-                contacts["primary_email"] = domain_matched[0]
 
-        if not contacts["primary_email"] and contacts["emails"]:
-            pref_prefixes = ("contacto@", "ventas@", "comercial@", "gerencia@", "info@", "atencionalcliente@")
-            pref = [e for e in contacts["emails"] if any(e.startswith(p) for p in pref_prefixes)]
-            contacts["primary_email"] = pref[0] if pref else contacts["emails"][0]
+        # Select primary email: preferred sales -> general -> domain matched -> first discovered
+        candidates_for_primary = contacts["sales_emails"] or contacts["general_emails"] or domain_matched or contacts["emails"]
+        if candidates_for_primary:
+            # If domain match exists among candidates, prioritize it
+            dom_matches = [e for e in candidates_for_primary if target_domain and target_domain.replace("www.", "") in e]
+            contacts["primary_email"] = dom_matches[0] if dom_matches else candidates_for_primary[0]
 
-        # 3. Direct Phone Extraction
+        # Additional emails (distinct secondary emails)
+        contacts["additional_emails"] = [e for e in contacts["emails"] if e != contacts["primary_email"]]
+
+        # 3. Direct Phone Extraction (Multi-Country: CO 🇨🇴, DO 🇩🇴, EC 🇪🇨)
         tel_links = re.findall(r'href=["\']tel:([+0-9\s.-]+)["\']', html, flags=re.IGNORECASE)
         for t in tel_links:
             clean_t = re.sub(r"[^\d+]", "", t)
             if len(clean_t) >= 7 and clean_t not in contacts["phones"]:
                 contacts["phones"].append(clean_t)
 
-        # Regex for Colombia mobile numbers (+57 3XX XXX XXXX or 3XX XXX XXXX)
+        # 3.1 Colombia 🇨🇴: Mobiles (+57 3xx xxx xxxx) and PBX (+57 60x xxx xxxx)
         co_mobiles = re.findall(r"(?:^|[^\d])(?:\+?57[\s.-]?)?(3[0-2]\d[\s.-]?\d{3}[\s.-]?\d{4})(?:[^\d]|$)", html)
         for m in co_mobiles:
             digits = re.sub(r"\D", "", m)
@@ -122,9 +160,56 @@ class WebsiteAuditor:
                 formatted = f"+57 {digits}"
                 if formatted not in contacts["phones"]:
                     contacts["phones"].append(formatted)
+                if formatted not in contacts["mobile_phones"]:
+                    contacts["mobile_phones"].append(formatted)
 
-        if not contacts["primary_phone"] and contacts["phones"]:
-            contacts["primary_phone"] = contacts["phones"][0]
+        co_landlines = re.findall(r"(?:^|[^\d])(?:\+?57[\s.-]?)?(60[1-8][\s.-]?\d{7})(?:[^\d]|$)", html)
+        for l in co_landlines:
+            digits = re.sub(r"\D", "", l)
+            if len(digits) == 10 and digits.startswith("60"):
+                formatted = f"+57 {digits}"
+                if formatted not in contacts["phones"]:
+                    contacts["phones"].append(formatted)
+                if formatted not in contacts["landline_phones"]:
+                    contacts["landline_phones"].append(formatted)
+
+        # 3.2 Dominican Republic 🇩🇴: (809, 829, 849)
+        dr_phones = re.findall(r"(?:^|[^\d])(?:\+?1[\s.-]?)?\(?(8[024]9)\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
+        for p1, p2, p3 in dr_phones:
+            formatted = f"+1 {p1} {p2} {p3}"
+            if formatted not in contacts["phones"]:
+                contacts["phones"].append(formatted)
+            if formatted not in contacts["mobile_phones"]:
+                contacts["mobile_phones"].append(formatted)
+
+        # 3.3 Ecuador 🇪🇨: Mobile (+593 9xx xxx xxx) and PBX (+593 2/4 xxx xxxx)
+        ec_mobiles = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)?(9\d)[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
+        for p1, p2, p3 in ec_mobiles:
+            formatted = f"+593 {p1} {p2} {p3}"
+            if formatted not in contacts["phones"]:
+                contacts["phones"].append(formatted)
+            if formatted not in contacts["mobile_phones"]:
+                contacts["mobile_phones"].append(formatted)
+
+        ec_landlines = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)?\(?([2-7])\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
+        for p1, p2, p3 in ec_landlines:
+            formatted = f"+593 {p1} {p2} {p3}"
+            if formatted not in contacts["phones"]:
+                contacts["phones"].append(formatted)
+            if formatted not in contacts["landline_phones"]:
+                contacts["landline_phones"].append(formatted)
+
+        # Select primary phone: WhatsApp -> Mobile -> Landline -> First phone
+        if not contacts["primary_phone"]:
+            if contacts["whatsapp"]:
+                contacts["primary_phone"] = contacts["whatsapp"]
+            elif contacts["mobile_phones"]:
+                contacts["primary_phone"] = contacts["mobile_phones"][0]
+            elif contacts["phones"]:
+                contacts["primary_phone"] = contacts["phones"][0]
+
+        # Additional phones (distinct secondary numbers)
+        contacts["additional_phones"] = [p for p in contacts["phones"] if p != contacts["primary_phone"]]
 
         return contacts
 
@@ -221,6 +306,12 @@ class WebsiteAuditor:
                 title = title_match.group(1).strip() if title_match else "Portal Web Activo"
                 title_clean = re.sub(r"\s+", " ", title)[:45]
 
+                # Deep subpath crawling if root lacked emails or phones
+                if not contacts.get("emails") or not contacts.get("phones"):
+                    contacts = self._deep_crawl_subpaths(final_url, final_domain, contacts)
+                    self.last_extracted_contacts = contacts
+                    self._contacts_cache[cache_key] = contacts
+
                 res = (True, final_url, f"Portal Activo Verificado ({title_clean})")
                 self._cache[cache_key] = res
                 return res
@@ -232,6 +323,92 @@ class WebsiteAuditor:
             self._cache[cache_key] = res
             return res
 
+    def _deep_crawl_subpaths(self, base_url: str, domain: str, existing_contacts: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Deep-probes high-intent corporate subpaths (/contacto, /contactenos, /nosotros)
+        when the landing page lacks direct commercial or phone contacts.
+        Limits probes to at most 2 subpaths with short timeouts (1.2s).
+        """
+        subpaths = ["/contacto", "/contactenos", "/contact-us", "/nosotros", "/quienes-somos"]
+        parsed_base = urllib.parse.urlparse(base_url)
+        root = f"{parsed_base.scheme}://{parsed_base.netloc}"
+
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "es-CO,es;q=0.9,en;q=0.8",
+        }
+
+        probed = 0
+        for path in subpaths:
+            if probed >= 2:
+                break
+            target_sub = f"{root}{path}"
+            try:
+                req = urllib.request.Request(target_sub, headers=headers)
+                with urllib.request.urlopen(req, context=self.ssl_context, timeout=1.2) as resp:
+                    if resp.status == 200:
+                        sub_bytes = resp.read(30000)
+                        sub_html = sub_bytes.decode("utf-8", errors="ignore").lower()
+                        sub_contacts = self.extract_contacts_from_html(sub_html, target_domain=domain)
+                        existing_contacts = self.merge_contact_dicts(existing_contacts, sub_contacts)
+                        probed += 1
+                        # If we successfully found both direct phone and email, terminate probe early
+                        if existing_contacts.get("emails") and existing_contacts.get("phones"):
+                            break
+            except Exception:
+                pass
+        return existing_contacts
+
+    @staticmethod
+    def merge_contact_dicts(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Merges two contact extraction dicts, preserving distinct entries and prioritizing direct channels.
+        """
+        merged = dict(base)
+        # Emails
+        for em in extra.get("emails", []):
+            if em not in merged["emails"]:
+                merged["emails"].append(em)
+        for em in extra.get("sales_emails", []):
+            if em not in merged.get("sales_emails", []):
+                merged.setdefault("sales_emails", []).append(em)
+        for em in extra.get("procurement_emails", []):
+            if em not in merged.get("procurement_emails", []):
+                merged.setdefault("procurement_emails", []).append(em)
+        for em in extra.get("executive_emails", []):
+            if em not in merged.get("executive_emails", []):
+                merged.setdefault("executive_emails", []).append(em)
+        for em in extra.get("general_emails", []):
+            if em not in merged.get("general_emails", []):
+                merged.setdefault("general_emails", []).append(em)
+
+        if not merged.get("primary_email"):
+            merged["primary_email"] = extra.get("primary_email") or (merged["emails"][0] if merged["emails"] else None)
+
+        merged["additional_emails"] = [e for e in merged["emails"] if e != merged["primary_email"]]
+
+        # WhatsApp
+        if not merged.get("whatsapp") and extra.get("whatsapp"):
+            merged["whatsapp"] = extra["whatsapp"]
+
+        # Phones
+        for ph in extra.get("phones", []):
+            if ph not in merged["phones"]:
+                merged["phones"].append(ph)
+        for ph in extra.get("mobile_phones", []):
+            if ph not in merged.get("mobile_phones", []):
+                merged.setdefault("mobile_phones", []).append(ph)
+        for ph in extra.get("landline_phones", []):
+            if ph not in merged.get("landline_phones", []):
+                merged.setdefault("landline_phones", []).append(ph)
+
+        if not merged.get("primary_phone"):
+            merged["primary_phone"] = extra.get("primary_phone") or (merged["phones"][0] if merged["phones"] else None)
+
+        merged["additional_phones"] = [p for p in merged["phones"] if p != merged["primary_phone"]]
+        return merged
+
     def audit_and_extract(self, raw_url: str, company_name: str) -> Tuple[bool, str, str, Dict[str, Any]]:
         """
         Audits candidate website and returns validation state along with extracted contacts (emails, WhatsApp, phones).
@@ -239,7 +416,45 @@ class WebsiteAuditor:
         is_ok, url, note = self.audit(raw_url, company_name)
         cache_key = f"{(raw_url or '').strip().lower()}:{(company_name or '').lower().strip()}"
         contacts = self._contacts_cache.get(cache_key) or self.last_extracted_contacts or {
-            "emails": [], "phones": [], "whatsapp": "", "primary_email": None, "primary_phone": None
+            "emails": [], "phones": [], "whatsapp": "", "primary_email": None, "primary_phone": None,
+            "sales_emails": [], "procurement_emails": [], "executive_emails": [], "general_emails": [],
+            "additional_emails": [], "additional_phones": [], "mobile_phones": [], "landline_phones": []
         }
         return is_ok, url, note, contacts
+
+    def batch_audit_and_extract(
+        self,
+        candidate_items: List[Dict[str, Any]],
+        max_workers: int = 8,
+    ) -> Dict[str, Tuple[bool, str, str, Dict[str, Any]]]:
+        """
+        Concurrently audits and extracts contacts from a batch of candidate entities.
+        Returns mapping: raw_url -> (is_ok, final_url, note, contacts)
+        """
+        results: Dict[str, Tuple[bool, str, str, Dict[str, Any]]] = {}
+        if not candidate_items:
+            return results
+
+        def _worker(item: Dict[str, Any]):
+            raw_url = item.get("website") or item.get("website_url") or ""
+            company_name = item.get("company_name") or item.get("razon_social") or ""
+            if not raw_url and item.get("email") and "@" in item["email"]:
+                dom = item["email"].split("@")[1].strip().lower()
+                if not any(pub in dom for pub in ("gmail.com", "hotmail.com", "yahoo.com", "outlook.com")):
+                    raw_url = f"https://www.{dom}"
+            if not raw_url:
+                return None, (False, "Presencia en LinkedIn Corporativo", "Sin portal web registrado", {})
+            res = self.audit_and_extract(raw_url, company_name)
+            return raw_url, res
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [executor.submit(_worker, item) for item in candidate_items]
+            for f in concurrent.futures.as_completed(futures):
+                try:
+                    url_key, audit_result = f.result()
+                    if url_key:
+                        results[url_key] = audit_result
+                except Exception:
+                    pass
+        return results
 
