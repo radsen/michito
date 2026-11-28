@@ -11,6 +11,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
+from src.adapters.harvesters.rate_limiter import RATE_LIMITERS, CIRCUIT_BREAKERS
+
 
 class DgcpDrAdapter:
     """
@@ -51,13 +53,32 @@ class DgcpDrAdapter:
         self._provider_cache: Dict[str, Optional[Dict[str, Any]]] = {}
 
     def _query_api(self, endpoint: str, params: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        is_mocked_http = hasattr(urllib.request.urlopen, "assert_called") or hasattr(urllib.request.urlopen, "mock")
+        cb = CIRCUIT_BREAKERS.get("dgcp_dr")
+        if cb and not cb.can_execute():
+            print(f"[DgcpDrAdapter] Circuit breaker OPEN for DGCP. Skipping live API call to protect upstream.")
+            return {}
+
+        if not is_mocked_http:
+            limiter = RATE_LIMITERS.get("dgcp_dr")
+            if limiter and not limiter.acquire(timeout=min(self.timeout, 5.0)):
+                print(f"[DgcpDrAdapter] Rate limiter acquire timeout. Skipping live call.")
+                return {}
+
         query_str = f"?{urllib.parse.urlencode(params)}" if params else ""
         url = f"{self.BASE_URL}/{endpoint}{query_str}"
         req = urllib.request.Request(url, headers=self.headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception:
+                data = json.loads(resp.read().decode("utf-8"))
+                if cb and not is_mocked_http:
+                    cb.record_success()
+                return data
+        except Exception as e:
+            if not is_mocked_http and cb:
+                err_str = str(e).lower()
+                is_429 = "429" in err_str or "too many requests" in err_str
+                cb.record_failure(is_rate_limit=is_429)
             return {}
 
     def fetch_proveedor_by_rpe(self, rpe: int) -> Optional[Dict[str, Any]]:

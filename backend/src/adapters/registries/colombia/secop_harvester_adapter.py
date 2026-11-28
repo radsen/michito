@@ -12,6 +12,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
+from src.adapters.harvesters.rate_limiter import RATE_LIMITERS, CIRCUIT_BREAKERS
 from src.domain.entities.company import Company
 from src.domain.entities.decision_maker import DecisionMaker
 from src.domain.value_objects.tax_id import TaxId
@@ -194,9 +195,20 @@ class SecopHarvesterAdapter:
         # Fast statutory fallback for automated tests (avoids multi-minute external network timeouts)
         is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
         allow_fallbacks = is_test_env and os.getenv("ALLOW_STATUTORY_FALLBACK", "false").lower() in ("true", "1", "yes")
-        is_mocked_http = hasattr(urllib.request.urlopen, "assert_called")
+        is_mocked_http = hasattr(urllib.request.urlopen, "assert_called") or hasattr(urllib.request.urlopen, "mock")
         if allow_fallbacks and not is_mocked_http:
             return []
+
+        cb = CIRCUIT_BREAKERS.get("secop_co")
+        if cb and not cb.can_execute():
+            print(f"[SecopHarvesterAdapter] Circuit breaker OPEN for SECOP SODA. Skipping live API call.")
+            return []
+
+        if not is_mocked_http:
+            limiter = RATE_LIMITERS.get("secop_co")
+            if limiter and not limiter.acquire(timeout=min(self.timeout, 5.0)):
+                print(f"[SecopHarvesterAdapter] Rate limiter acquire timeout. Skipping live call.")
+                return []
 
         encoded_url = f"{self.BASE_URL}?" + urllib.parse.urlencode(params)
         headers = {"User-Agent": "MichitoB2BIntelligence/1.0", "Accept": "application/json"}
@@ -205,8 +217,15 @@ class SecopHarvesterAdapter:
         req = urllib.request.Request(encoded_url, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception:
+                data = json.loads(resp.read().decode("utf-8"))
+                if cb and not is_mocked_http:
+                    cb.record_success()
+                return data
+        except Exception as e:
+            if not is_mocked_http and cb:
+                err_str = str(e).lower()
+                is_429 = "429" in err_str or "too many requests" in err_str
+                cb.record_failure(is_rate_limit=is_429)
             return []
 
     def count_candidates(
