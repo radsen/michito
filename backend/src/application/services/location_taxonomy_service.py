@@ -86,6 +86,103 @@ class LocationHierarchy:
 
         return rings
 
+    @staticmethod
+    def get_match_type_for_ring(ring_idx: int) -> str:
+        """Returns customer-facing badge label corresponding to the concentric ring index."""
+        if ring_idx <= 0:
+            return "Exact City Match"
+        elif ring_idx == 1:
+            return "Metropolitan Area Match"
+        elif ring_idx in (2, 3):
+            return "Regional Expansion Match"
+        else:
+            return "National Scope Match"
+
+    def get_ring_for_city(self, candidate_city: str) -> Tuple[int, str]:
+        """
+        Determines the concentric ring index and match type badge for a given candidate city.
+        """
+        if not candidate_city:
+            return (0, "Exact City Match")
+
+        norm_cand = normalize_geo_text(candidate_city)
+        norm_target = normalize_geo_text(self.city_name)
+        if norm_cand == norm_target:
+            return (0, "Exact City Match")
+
+        # Scan explicitly declared concentric rings first
+        for key, cities in self.concentric_rings.items():
+            if not key.startswith("ring_"):
+                continue
+            try:
+                r_idx = int(key.split("_")[1])
+            except (ValueError, IndexError):
+                continue
+            for c in cities:
+                norm_c = normalize_geo_text(c)
+                if norm_c == norm_cand or norm_c in norm_cand or norm_cand in norm_c:
+                    return (r_idx, self.get_match_type_for_ring(r_idx))
+
+        # Check aliases if not declared in concentric rings
+        if norm_cand in [normalize_geo_text(a) for a in self.aliases]:
+            return (0, "Exact City Match")
+
+        # Check national hubs if outside local rings
+        country_hubs: Dict[str, List[str]] = {
+            "CO": ["Bogotá", "Medellín", "Cali", "Barranquilla", "Bucaramanga", "Cartagena", "Pereira", "Manizales", "Cúcuta", "Ibagué"],
+            "DO": ["Santo Domingo", "Santiago de los Caballeros", "Punta Cana", "La Romana", "San Cristóbal"],
+            "EC": ["Quito", "Guayaquil", "Cuenca", "Ambato", "Manta", "Machala"],
+            "CL": ["Santiago", "Valparaíso", "Concepción", "Antofagasta", "La Serena"],
+        }
+        for hub in country_hubs.get(self.country_code, []):
+            if normalize_geo_text(hub) in norm_cand or norm_cand in normalize_geo_text(hub):
+                return (4, "National Scope Match")
+
+        # Default fallback if different municipality in same country
+        return (2, "Regional Expansion Match")
+
+    def get_expansion_rings(self, current_max_ring: int = 1) -> List[Tuple[int, List[str]]]:
+        """
+        Returns ordered concentric rings strictly beyond current_max_ring for zero-drop quota fulfillment.
+        Includes regional and national corridor hubs.
+        """
+        expansion_rings: List[Tuple[int, List[str]]] = []
+        for key, cities in self.concentric_rings.items():
+            if not key.startswith("ring_"):
+                continue
+            try:
+                ring_idx = int(key.split("_")[1])
+            except (ValueError, IndexError):
+                continue
+
+            if ring_idx > current_max_ring:
+                valid_cities = [c for c in cities if c]
+                if valid_cities:
+                    expansion_rings.append((ring_idx, valid_cities))
+
+        expansion_rings.sort(key=lambda x: x[0])
+
+        # Also provide national scope ring if not present
+        existing_cities = {
+            c.lower()
+            for key, cities in self.concentric_rings.items()
+            for c in cities
+        }
+        existing_cities.add(self.city_name.lower())
+        country_hubs: Dict[str, List[str]] = {
+            "CO": ["Bogotá", "Medellín", "Cali", "Barranquilla", "Bucaramanga", "Cartagena", "Pereira", "Manizales", "Cúcuta", "Ibagué"],
+            "DO": ["Santo Domingo", "Santiago de los Caballeros", "Punta Cana", "La Romana", "San Cristóbal"],
+            "EC": ["Quito", "Guayaquil", "Cuenca", "Ambato", "Manta", "Machala"],
+            "CL": ["Santiago", "Valparaíso", "Concepción", "Antofagasta", "La Serena"],
+        }
+        extra_national = [h for h in country_hubs.get(self.country_code, []) if h.lower() not in existing_cities]
+        if extra_national:
+            last_idx = expansion_rings[-1][0] if expansion_rings else max(current_max_ring + 1, 3)
+            national_idx = max(last_idx + 1, 4)
+            expansion_rings.append((national_idx, extra_national))
+
+        return expansion_rings
+
 
 class LocationTaxonomyService:
     """

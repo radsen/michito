@@ -566,7 +566,20 @@ class GenerateProspectsUseCase:
         if tier == 3 and not self.underwriter:
             self.underwriter = UnderwriteLeadUseCase()
 
-        # 0. Unpack Universal Prospecting Request if provided
+        # 0. Unpack Universal Prospecting Request or Dictionary Spec if provided
+        if isinstance(campaign, dict):
+            c_dict = campaign
+            city = city or c_dict.get("city")
+            country = country or c_dict.get("country")
+            limit = c_dict.get("quota") or c_dict.get("limit") or limit
+            tier = c_dict.get("tier", tier)
+            output_format = c_dict.get("output_format", output_format)
+            geographic_scope = c_dict.get("geographic_scope", geographic_scope)
+            sector = sector or c_dict.get("sector")
+            segment = segment or c_dict.get("segment")
+            offer_description = offer_description or c_dict.get("offer_description")
+            campaign = c_dict.get("id") or c_dict.get("preset_id") or "universal_prospecting"
+
         u_dict: Optional[Dict[str, Any]] = None
         if universal_request is not None:
             if hasattr(universal_request, "to_dict"):
@@ -978,7 +991,12 @@ class GenerateProspectsUseCase:
             # Resolve concentric expansion ladder and geographic scope
             order_scope = target_cfg.get("geographic_scope") or "metro_area"
             loc_hierarchy = self.location_service.resolve_location(c_code, target_city)
-            allowed_rings = loc_hierarchy.get_rings_for_scope(order_scope)
+            if order_scope == "strict_city":
+                allowed_rings = loc_hierarchy.get_rings_for_scope("strict_city")
+            else:
+                base_rings = loc_hierarchy.get_rings_for_scope(order_scope)
+                extra_rings = loc_hierarchy.get_expansion_rings(current_max_ring=max([r[0] for r in base_rings], default=1))
+                allowed_rings = base_rings + extra_rings
             rings_scanned: List[str] = []
 
             # 1. First probe local verified database inventory (PostgreSQL / SQLite)
@@ -1005,6 +1023,10 @@ class GenerateProspectsUseCase:
                             for cl in cached_lakehouse:
                                 cand_id = cl.get("tax_id") or cl.get("nit")
                                 if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                    cand_city = cl.get("city") or target_city
+                                    r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                    cl.setdefault("concentric_ring", f"ring_{r_m}")
+                                    cl.setdefault("fulfillment_match_type", badge)
                                     raw_candidates.append(cl)
                         except Exception as e_lh:
                             print(f"[GenerateProspects] Lakehouse candidate query skipped: {e_lh}")
@@ -1021,16 +1043,18 @@ class GenerateProspectsUseCase:
                                     keywords=kw_include,
                                     sectors=effective_sectors,
                                     max_age_days=365,
-                                )
+                                    )
                                 for cl in cached_db_leads:
                                     cand_id = cl.get("tax_id") or cl.get("nit")
                                     if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                        cand_city = cl.get("city") or c_ring
+                                        r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
                                         raw_candidates.append({
                                             "company_name": cl.get("company_name"),
                                             "nit": cand_id,
                                             "rnc": cand_id,
                                             "ruc": cand_id,
-                                            "city": cl.get("city") or c_ring,
+                                            "city": cand_city,
                                             "address": cl.get("address") or "",
                                             "sector": cl.get("sector_macro") or cl.get("sector") or "Servicios Empresariales",
                                             "ciiu_code": cl.get("ciiu_code"),
@@ -1042,6 +1066,8 @@ class GenerateProspectsUseCase:
                                             "website_url": cl.get("website_url"),
                                             "website_audit_status": cl.get("website_audit_status") or "ONLINE_ACTIVE_HTTP200",
                                             "mx_host": cl.get("mx_host"),
+                                            "concentric_ring": f"ring_{r_m}",
+                                            "fulfillment_match_type": badge,
                                         })
                                 if len(raw_candidates) >= t_quota * raw_multiplier:
                                     break
@@ -1054,14 +1080,51 @@ class GenerateProspectsUseCase:
             t_harv_start = time.time()
             if len(raw_candidates) < t_quota:
                 if is_mock_harvester:
+                    rings_scanned.append("ring_0")
                     try:
                         live_candidates = harvester.fetch_candidates(**harvester_kwargs)
                         for lc in live_candidates:
                             cand_id = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
                             if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                cand_city = lc.get("city") or target_city
+                                r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                lc.setdefault("concentric_ring", f"ring_{r_m}")
+                                lc.setdefault("fulfillment_match_type", badge)
+                                if not lc.get("city"):
+                                    lc["city"] = cand_city
                                 raw_candidates.append(lc)
                     except Exception as live_err:
                         print(f"[GenerateProspects] Live harvester probe for {c_code} encountered: {live_err}")
+
+                    # If mock harvester has city-based side effect and quota is unfulfilled, probe concentric rings
+                    if len(raw_candidates) < t_quota:
+                        for r_idx, r_cities in allowed_rings:
+                            ring_tag = f"ring_{r_idx}"
+                            if ring_tag not in rings_scanned:
+                                rings_scanned.append(ring_tag)
+                            for c_ring in r_cities:
+                                if c_ring.lower() == target_city.lower():
+                                    continue
+                                city_kwargs = dict(harvester_kwargs)
+                                city_kwargs["city"] = c_ring
+                                try:
+                                    c_cands = harvester.fetch_candidates(**city_kwargs)
+                                    for lc in c_cands:
+                                        cand_id = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
+                                        if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                            cand_city = lc.get("city") or c_ring
+                                            r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                            lc.setdefault("concentric_ring", f"ring_{r_m}")
+                                            lc.setdefault("fulfillment_match_type", badge)
+                                            if not lc.get("city"):
+                                                lc["city"] = cand_city
+                                            raw_candidates.append(lc)
+                                except Exception:
+                                    pass
+                                if len(raw_candidates) >= t_quota:
+                                    break
+                            if len(raw_candidates) >= t_quota:
+                                break
                 else:
                     for r_idx, r_cities in allowed_rings:
                         ring_tag = f"ring_{r_idx}"
@@ -1078,6 +1141,12 @@ class GenerateProspectsUseCase:
                                 for lc in live_candidates:
                                     cand_id = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
                                     if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                        cand_city = lc.get("city") or c_ring
+                                        r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                        lc.setdefault("concentric_ring", f"ring_{r_m}")
+                                        lc.setdefault("fulfillment_match_type", badge)
+                                        if not lc.get("city"):
+                                            lc["city"] = cand_city
                                         raw_candidates.append(lc)
                             except Exception as live_err:
                                 print(f"[GenerateProspects] Live harvester probe for {c_ring} encountered: {live_err}")
@@ -1089,6 +1158,12 @@ class GenerateProspectsUseCase:
                                     for sc in ss_candidates:
                                         cand_id = sc.get("nit") or sc.get("tax_id")
                                         if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                            cand_city = sc.get("city") or c_ring
+                                            r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                            sc.setdefault("concentric_ring", f"ring_{r_m}")
+                                            sc.setdefault("fulfillment_match_type", badge)
+                                            if not sc.get("city"):
+                                                sc["city"] = cand_city
                                             raw_candidates.append(sc)
                                 except Exception as ss_err:
                                     print(f"[GenerateProspects] SuperSociedades harvest probe for {c_ring} encountered: {ss_err}")
@@ -1100,6 +1175,12 @@ class GenerateProspectsUseCase:
                                     for dc in dgii_candidates:
                                         cand_id = dc.get("rnc") or dc.get("nit") or dc.get("tax_id")
                                         if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                            cand_city = dc.get("city") or c_ring
+                                            r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                            dc.setdefault("concentric_ring", f"ring_{r_m}")
+                                            dc.setdefault("fulfillment_match_type", badge)
+                                            if not dc.get("city"):
+                                                dc["city"] = cand_city
                                             raw_candidates.append(dc)
                                 except Exception as dgii_err:
                                     print(f"[GenerateProspects] DGII RNC harvest probe for {c_ring} encountered: {dgii_err}")
@@ -1111,6 +1192,12 @@ class GenerateProspectsUseCase:
                                     for ec_cand in sc_candidates:
                                         cand_id = ec_cand.get("ruc") or ec_cand.get("nit") or ec_cand.get("tax_id")
                                         if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                            cand_city = ec_cand.get("city") or c_ring
+                                            r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                            ec_cand.setdefault("concentric_ring", f"ring_{r_m}")
+                                            ec_cand.setdefault("fulfillment_match_type", badge)
+                                            if not ec_cand.get("city"):
+                                                ec_cand["city"] = cand_city
                                             raw_candidates.append(ec_cand)
                                 except Exception as sc_err:
                                     print(f"[GenerateProspects] SuperCias harvest probe for {c_ring} encountered: {sc_err}")
@@ -1158,12 +1245,14 @@ class GenerateProspectsUseCase:
                                     continue
                             lead_tax_id = s_lead.get("tax_id")
                             if lead_tax_id and not any(r.get("nit") == lead_tax_id for r in raw_candidates):
+                                s_city = s_lead.get("city") or target_city
+                                r_m, badge = loc_hierarchy.get_ring_for_city(s_city)
                                 raw_candidates.append({
                                     "company_name": s_lead.get("company_name"),
                                     "nit": lead_tax_id,
                                     "rnc": lead_tax_id,
                                     "ruc": lead_tax_id,
-                                    "city": s_lead.get("city") or target_city,
+                                    "city": s_city,
                                     "address": s_lead.get("address") or "",
                                     "sector": s_lead.get("sector_macro") or "Servicios Empresariales",
                                     "ciiu_code": s_lead.get("ciiu_code"),
@@ -1175,6 +1264,8 @@ class GenerateProspectsUseCase:
                                     "website_url": s_lead.get("website_url"),
                                     "website_audit_status": s_lead.get("website_audit_status") or "ONLINE_ACTIVE_HTTP200",
                                     "mx_host": s_lead.get("mx_host"),
+                                    "concentric_ring": f"ring_{r_m}",
+                                    "fulfillment_match_type": badge,
                                 })
                 except Exception as s_err:
                     print(f"[GenerateProspects] Baseline corporate lookup encountered: {s_err}")
@@ -1497,12 +1588,21 @@ class GenerateProspectsUseCase:
 
                 # Trigger 3: Regional Expansion & Satellite Need
                 reg_city = item.get("city") or target_city
-                if reg_city.lower() != target_city.lower():
-                    expansion_flag = f"Sede Satélite en Expansión (Registrada en {reg_city})"
-                elif contracts_data["has_contracts"]:
-                    expansion_flag = f"Ejecutando Contratos Públicos Activos en {c_country_name}"
+                r_m, match_badge = loc_hierarchy.get_ring_for_city(reg_city)
+                lead_ring = item.get("concentric_ring") or f"ring_{r_m}"
+                lead_match_type = item.get("fulfillment_match_type") or match_badge
+
+                if lead_match_type == "Exact City Match":
+                    if contracts_data.get("has_contracts"):
+                        expansion_flag = f"Contratista Activo en {target_city} ({c_country_name})"
+                    else:
+                        expansion_flag = f"Sede Local Principal ({reg_city})"
+                elif lead_match_type == "Metropolitan Area Match":
+                    expansion_flag = f"Área Metropolitana Conurbada ({reg_city})"
+                elif lead_match_type == "Regional Expansion Match":
+                    expansion_flag = f"Expansión Regional y Cobertura ({reg_city})"
                 else:
-                    expansion_flag = "Operación Corporativa en Expansión Local"
+                    expansion_flag = f"Cobertura Nacional en Expansión ({reg_city})"
 
                 clean_name = clean_company_name(company_name)
                 rep_name = (
@@ -1563,6 +1663,9 @@ class GenerateProspectsUseCase:
                     "currency": c_currency,
                     "city": item.get("city") or target_city,
                     "department": item.get("department") or c_region,
+                    "concentric_ring": lead_ring,
+                    "fulfillment_match_type": lead_match_type,
+                    "fulfillment_city": reg_city,
                     "territory": territory_key,
                     "address": item.get("address", ""),
                     "ciiu": ciiu_obj,
@@ -1605,11 +1708,17 @@ class GenerateProspectsUseCase:
                 territory_fulfillment[territory_key]["delivered_count"] = territory_selected
 
             verify_time_total += time.time() - t_verif_city_start
+            base_ring_tags = [f"ring_{r[0]}" for r in loc_hierarchy.get_rings_for_scope(order_scope)]
+            has_expanded_beyond_base = any(r not in base_ring_tags for r in rings_scanned)
             territory_fulfillment[territory_key]["fulfillment_status"] = (
                 "FULLY_FULFILLED" if territory_selected >= t_quota else "TERRITORY_TAM_EXHAUSTED"
             )
-            territory_fulfillment[territory_key]["scope_applied"] = order_scope
-            territory_fulfillment[territory_key]["rings_scanned"] = rings_scanned or [f"ring_{r[0]}" for r in allowed_rings]
+            territory_fulfillment[territory_key]["delivered_count"] = territory_selected
+            territory_fulfillment[territory_key]["target_quota"] = t_quota
+            territory_fulfillment[territory_key]["scope_applied"] = (
+                "dynamic_concentric_expansion" if has_expanded_beyond_base else order_scope
+            )
+            territory_fulfillment[territory_key]["rings_scanned"] = list(dict.fromkeys(rings_scanned)) or base_ring_tags
 
         format_start_time = time.time()
 
@@ -1762,6 +1871,8 @@ class GenerateProspectsUseCase:
                 "Company Name": lead["company_name"],
                 "City": lead["city"],
                 "Department": lead.get("department", ""),
+                "Fulfillment Match": lead.get("fulfillment_match_type", "Exact City Match"),
+                "Concentric Ring": lead.get("concentric_ring", "ring_0"),
                 "Activity Code": ciiu.code,
                 "Sector Macro": ciiu.sector_macro,
                 "Economic Activity": ciiu.description,
@@ -1854,6 +1965,8 @@ class GenerateProspectsUseCase:
                 "City": lead["city"],
                 "Department": lead.get("department", ""),
                 "Country": lead.get("country_name", "Colombia"),
+                "Fulfillment Match": lead.get("fulfillment_match_type", "Exact City Match"),
+                "Concentric Ring": lead.get("concentric_ring", "ring_0"),
                 "Address": lead.get("address", ""),
                 "Sector Macro": ciiu.sector_macro,
                 "Economic Activity": ciiu.description,
@@ -1902,6 +2015,8 @@ class GenerateProspectsUseCase:
                     "tax_id_type": lead_tax,
                     "country": lead_c,
                     "city": lead["city"],
+                    "concentric_ring": lead.get("concentric_ring", "ring_0"),
+                    "fulfillment_match_type": lead.get("fulfillment_match_type", "Exact City Match"),
                     "website": lead["website_url"],
                     "decision_maker_name": lead["decision_maker_name"],
                     "decision_maker_title": lead["decision_maker_title"],
@@ -2243,6 +2358,8 @@ class GenerateProspectsUseCase:
                     "country_name": lead.get("country_name", "Colombia"),
                     "flag": "🇪🇨" if lead_c == "EC" else ("🇩🇴" if lead_c == "DO" else "🇨🇴"),
                     "city": lead.get("city", ""),
+                    "concentric_ring": lead.get("concentric_ring", "ring_0"),
+                    "fulfillment_match_type": lead.get("fulfillment_match_type", "Exact City Match"),
                     "sector": getattr(lead.get("ciiu"), "sector_macro", str(lead.get("ciiu", ""))),
                     "decision_maker_name": None,
                     "decision_maker_role": "Directorio Institucional",
@@ -2265,6 +2382,8 @@ class GenerateProspectsUseCase:
                     "country_name": lead.get("country_name", "Colombia"),
                     "flag": "🇪🇨" if lead_c == "EC" else ("🇩🇴" if lead_c == "DO" else "🇨🇴"),
                     "city": lead.get("city", ""),
+                    "concentric_ring": lead.get("concentric_ring", "ring_0"),
+                    "fulfillment_match_type": lead.get("fulfillment_match_type", "Exact City Match"),
                     "sector": getattr(lead.get("ciiu"), "sector_macro", str(lead.get("ciiu", ""))),
                     "decision_maker_name": mask_teaser_person_name(rep_name),
                     "decision_maker_role": rep_role,

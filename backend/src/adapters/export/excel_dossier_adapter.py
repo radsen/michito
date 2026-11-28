@@ -144,7 +144,7 @@ class ExcelDossierAdapter(DossierExportPort):
                     cell.hyperlink = val
                     cell.font = link_font
                     cell.alignment = Alignment(vertical="center", horizontal="left")
-                elif header_name in ("Index", "Country", "Tax ID Type", "Activity Code", "Composite Quality Score (0-100)", "Underwriting Grade", "Solvency: Tier"):
+                elif header_name in ("Index", "Country", "Tax ID Type", "Activity Code", "Composite Quality Score (0-100)", "Underwriting Grade", "Solvency: Tier", "Concentric Ring", "Fulfillment Match"):
                     cell.value = val
                     cell.alignment = Alignment(vertical="center", horizontal="center")
                 else:
