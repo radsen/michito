@@ -453,7 +453,20 @@
     "guaranteeModalSubmit": "Ejecutar Garantía 2x1",
     "guaranteeModalGenerating": "Generando Reemplazos...",
     "guaranteeClaimError": "No fue posible procesar la garantía técnica para este correo.",
-    "fairBillingNotice": "Garantía de Cobro Justo: Se solicitaron {requested} cuentas y se entregaron {delivered} cuentas que superaron nuestros filtros de solvencia, buzón activo y presencia web. Únicamente pagarás por las cuentas verificadas con éxito.",
+    "fairBillingNotice": "Política de Cobro Justo: Se solicitaron {requested} cuentas y se entregaron {delivered} cuentas que superaron los filtros de verificación. Tu factura se ajusta automáticamente cobrando únicamente las cuentas verificadas y entregadas.",
+    "fairBillingCardTitle": "Ajuste de Factura por Cobro Justo",
+    "fairBillingRequested": "Volumen Solicitado",
+    "fairBillingDelivered": "Verificados y Entregados",
+    "fairBillingUnitCost": "Tarifa Unitaria",
+    "fairBillingCredit": "Ajuste / Crédito Automático",
+    "colLocation": "Ubicación",
+    "matchExact": "Coincidencia Exacta",
+    "matchMetro": "Área Metropolitana (25 km)",
+    "matchRegional": "Expansión Regional",
+    "emailDirect": "Correo Corporativo Directo",
+    "emailGeneral": "Contacto Corporativo General",
+    "phoneWhatsapp": "WhatsApp Directo",
+    "phonePbx": "Línea PBX",
     "guarantee2x1Badge": "Garantía 2x1",
     "contactInstitutional": "Contacto Institucional",
     "roleLegalRep": "Representante Legal",
@@ -546,7 +559,7 @@
   },
   "checkout": {
     "modalTitle": "Confirmar y Desbloquear Lote B2B",
-    "modalSubtitle": "Transacción 100% segura con tarjeta, PSE o transferencia bancaria.",
+    "modalSubtitle": "Transacción segura con tarjeta, PSE o transferencia bancaria.",
     "reference": "Referencia:",
     "totalAmount": "Monto Total:",
     "environment": "Ambiente:",
@@ -612,7 +625,7 @@
     "step1": {
       "kicker": "PASO 1 DE 3",
       "title": "¿Qué tipo de empresas necesitas encontrar?",
-      "subtitle": "Michito auditará en tiempo real los registros mercantiles oficiales y validará buzones institucionales sin rebote.",
+      "subtitle": "Michito auditará en tiempo real los registros mercantiles oficiales y validará los buzones corporativos antes de la entrega.",
       "objectiveLabel": "¿Cuál es tu objetivo principal?",
       "vendorTitle": "Quiero Conseguir Clientes",
       "vendorDesc": "Empresas compradoras",
@@ -652,8 +665,27 @@
     "step2": {
       "kicker": "PASO 2 DE 3",
       "title": "¿Cuántas cuentas verificadas necesitas?",
-      "subtitle": "Entre mayor sea el lote, mayor es el descuento por volumen. Solo pagas tras la auditoría sobre cuentas que pasen el 100% de los filtros.",
+      "subtitle": "Entre mayor sea el lote, mayor es el descuento por volumen. Solo pagas tras la auditoría sobre cuentas que cumplan tus criterios de verificación.",
       "accounts": "cuentas",
+      "geoScopeLabel": "Preferencia de Cobertura Geográfica:",
+      "geoScopeSub": "Elige cómo debe proceder Michito si tu nicho cuenta con un inventario verificado limitado en el municipio objetivo:",
+      "geoScopes": {
+        "strict": {
+          "title": "Municipio Estricto",
+          "desc": "Limitado estrictamente al perímetro municipal. Se detiene si el inventario local verificado es menor al lote.",
+          "badge": "Perímetro Municipal Estricto"
+        },
+        "metro": {
+          "title": "Valle Metropolitano",
+          "desc": "Incluye el municipio principal y ciudades contiguas del área metropolitana (hasta 25 km).",
+          "badge": "Recomendado para B2B"
+        },
+        "national": {
+          "title": "Expansión Nacional",
+          "desc": "Amplía a proveedores certificados en el departamento y a nivel nacional si se agota el inventario local.",
+          "badge": "Máxima Cobertura"
+        }
+      },
       "volumes": {
         "v50": {
           "badge": "0% OFF",

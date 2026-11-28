@@ -463,7 +463,20 @@
     "guaranteeModalGenerating": "Generating Replacements...",
     "guaranteeClaimError": "Could not process technical guarantee for this email.",
 
-    "fairBillingNotice": "Fair Billing Guarantee: {requested} accounts were requested and {delivered} accounts were delivered that passed our solvency, active mailbox, and web presence filters. You only pay for successfully verified accounts.",
+    "fairBillingNotice": "Fair Billing Policy: {requested} accounts were requested and {delivered} accounts were delivered that passed our active standing and mailbox verification. You only pay for successfully verified accounts.",
+    "fairBillingCardTitle": "Fair-Fill Invoice Adjustment",
+    "fairBillingRequested": "Requested Volume",
+    "fairBillingDelivered": "Verified & Delivered",
+    "fairBillingUnitCost": "Unit Rate",
+    "fairBillingCredit": "Automatic Balance Adjustment",
+    "colLocation": "Location",
+    "matchExact": "Exact Match",
+    "matchMetro": "Metro Area (25 km)",
+    "matchRegional": "Regional Expansion",
+    "emailDirect": "Direct Work Email",
+    "emailGeneral": "Corporate Office Email",
+    "phoneWhatsapp": "Direct WhatsApp",
+    "phonePbx": "Corporate PBX",
     "guarantee2x1Badge": "2-for-1 Guarantee",
     "contactInstitutional": "Institutional Contact",
     "roleLegalRep": "Legal Representative",
@@ -556,7 +569,7 @@
   },
   "checkout": {
     "modalTitle": "Confirm and Unlock B2B Batch",
-    "modalSubtitle": "100% secure transaction with credit card, debit, or bank transfer.",
+    "modalSubtitle": "Secure transaction encrypted with bank-grade standards.",
     "reference": "Reference:",
     "totalAmount": "Total Amount:",
     "environment": "Environment:",
@@ -622,7 +635,7 @@
     "step1": {
       "kicker": "STEP 1 OF 3",
       "title": "What kind of companies do you need to find?",
-      "subtitle": "Michito will audit official business registries in real time and validate institutional mailboxes with zero bounce.",
+      "subtitle": "Michito will audit official business registries in real time and validate corporate inboxes before delivery.",
       "objectiveLabel": "What is your primary goal?",
       "vendorTitle": "I Want to Acquire Clients",
       "vendorDesc": "Buyer companies and C-Level decision makers",
@@ -662,8 +675,27 @@
     "step2": {
       "kicker": "STEP 2 OF 3",
       "title": "How many verified accounts do you need?",
-      "subtitle": "The larger the batch, the higher the volume discount. You only pay after audit on accounts passing 100% of filters.",
+      "subtitle": "The larger the batch, the higher the volume discount. You only pay after audit on accounts matching your verification criteria.",
       "accounts": "accounts",
+      "geoScopeLabel": "Geographic Scope Preference:",
+      "geoScopeSub": "Choose how Michito should proceed if your niche has limited verified accounts in the target municipality:",
+      "geoScopes": {
+        "strict": {
+          "title": "Strict Municipality",
+          "desc": "Limited strictly to city boundaries. Halts if local verified inventory is smaller than batch.",
+          "badge": "Strict Municipal Boundary"
+        },
+        "metro": {
+          "title": "Metropolitan Valley",
+          "desc": "Includes central municipality and contiguous metropolitan cities within 25 km radius.",
+          "badge": "Recommended for B2B"
+        },
+        "national": {
+          "title": "National Expansion",
+          "desc": "Expands to department and nationwide certified suppliers if local inventory is exhausted.",
+          "badge": "Maximum Fulfillment"
+        }
+      },
       "volumes": {
         "v50": { "badge": "0% OFF", "sub": "Initial Test" },
         "v100": { "badge": "10% OFF", "sub": "Most Popular" },

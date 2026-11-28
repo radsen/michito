@@ -2348,12 +2348,19 @@ class GenerateProspectsUseCase:
             contracts = lead.get("contracts_data", {})
             intent_msg = contracts.get("intent_level") or lead.get("expansion_flag") or "Adjudicación Contrato Reciente"
             lead_c = lead.get("country", target_country)
+            reg_src = (
+                "SuperCias 🇪🇨" if lead_c == "EC"
+                else "DGCP 🇩🇴" if lead_c == "DO"
+                else "SECOP II 🇨🇴"
+            )
+            email_kind = "direct" if (rep_name or lead.get("targeted_campaign_persona")) else ("corporate" if raw_email else "institutional")
 
             if tier == 1:
                 t_item = {
                     "company_name": mask_teaser_company_name(lead.get("clean_name", lead.get("company_name", ""))),
                     "nit": mask_teaser_nit(raw_nit),
                     "tax_id": mask_teaser_nit(raw_nit),
+                    "registry_source": reg_src,
                     "country": lead_c,
                     "country_name": lead.get("country_name", "Colombia"),
                     "flag": "🇪🇨" if lead_c == "EC" else ("🇩🇴" if lead_c == "DO" else "🇨🇴"),
@@ -2366,18 +2373,21 @@ class GenerateProspectsUseCase:
                     "decision_maker_title": "Directorio Institucional",
                     "targeted_role": "Directorio Institucional",
                     "email": None,
+                    "email_type": "institutional",
                     "phone": mask_teaser_phone(raw_phone, country=lead_c),
                     "phone_line_type": "Línea Corporativa / Centralita",
                     "is_mobile": False,
                     "intent_trigger": "Directorio Institucional Verificado",
                     "intent_level": "Directorio Institucional",
                     "has_contracts": False,
+                    "is_guarantee_replacement": lead.get("is_guarantee_replacement", False),
                 }
             else:
                 t_item = {
                     "company_name": mask_teaser_company_name(lead.get("clean_name", lead.get("company_name", ""))),
                     "nit": mask_teaser_nit(raw_nit),
                     "tax_id": mask_teaser_nit(raw_nit),
+                    "registry_source": reg_src,
                     "country": lead_c,
                     "country_name": lead.get("country_name", "Colombia"),
                     "flag": "🇪🇨" if lead_c == "EC" else ("🇩🇴" if lead_c == "DO" else "🇨🇴"),
@@ -2390,12 +2400,14 @@ class GenerateProspectsUseCase:
                     "decision_maker_title": rep_role,
                     "targeted_role": lead.get("targeted_campaign_persona", "Dirección General"),
                     "email": mask_teaser_email(raw_email),
+                    "email_type": email_kind,
                     "phone": mask_teaser_phone(raw_phone, country=lead_c),
                     "phone_line_type": lead.get("phone_line_type", "Línea Corporativa"),
                     "is_mobile": lead.get("is_mobile", False),
                     "intent_trigger": intent_msg,
                     "intent_level": intent_msg,
                     "has_contracts": contracts.get("has_contracts", False),
+                    "is_guarantee_replacement": lead.get("is_guarantee_replacement", False),
                 }
             if tier == 3 and "underwriting" in lead:
                 t_item["underwriting_grade"] = lead["underwriting"].get("underwriting_grade")

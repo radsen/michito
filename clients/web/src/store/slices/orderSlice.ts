@@ -3,14 +3,28 @@ import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 export interface TeaserLead {
   company_name: string;
   nit?: string;
+  tax_id?: string;
+  country?: string;
+  country_name?: string;
+  flag?: string;
+  city?: string;
+  concentric_ring?: string;
+  fulfillment_match_type?: string;
   decision_maker_name?: string;
   decision_maker_role?: string;
+  decision_maker_title?: string;
+  targeted_role?: string;
   email: string;
+  email_type?: string;
   phone?: string;
+  phone_line_type?: string;
+  is_mobile?: boolean;
   intent_trigger?: string;
+  intent_level?: string;
   solvency_tier?: string;
   underwriting_grade?: string;
   is_guarantee_replacement?: boolean;
+  registry_source?: string;
 }
 
 export interface OrderState {

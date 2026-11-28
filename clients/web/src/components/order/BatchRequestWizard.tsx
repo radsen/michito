@@ -1290,6 +1290,88 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
             </div>
           </div>
 
+          {/* Geographic Scope Preference */}
+          <div style={{ marginBottom: 28 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+              <MapPin style={{ width: 16, height: 16, color: "#38bdf8" }} />
+              <label style={{ fontSize: "0.85rem", fontWeight: 600, color: "#cbd5e1" }}>
+                {(w.step2 as any).geoScopeLabel || "Preferencia de Cobertura Geográfica:"}
+              </label>
+            </div>
+            <p style={{ fontSize: "0.78rem", color: "#94a3b8", marginBottom: 12 }}>
+              {(w.step2 as any).geoScopeSub || "Elige cómo debe proceder Michito si tu nicho cuenta con un inventario verificado limitado en el municipio objetivo:"}
+            </p>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+              {[
+                {
+                  id: "strict_city",
+                  title: (w.step2 as any).geoScopes?.strict?.title || "Municipio Estricto",
+                  desc: (w.step2 as any).geoScopes?.strict?.desc || "Limitado al perímetro municipal. Se detiene si el inventario local es menor al lote.",
+                  badge: (w.step2 as any).geoScopes?.strict?.badge || "Perímetro Municipal",
+                },
+                {
+                  id: "metro_area",
+                  title: (w.step2 as any).geoScopes?.metro?.title || "Valle Metropolitano",
+                  desc: (w.step2 as any).geoScopes?.metro?.desc || "Incluye el municipio principal y ciudades contiguas del área metropolitana (hasta 25 km).",
+                  badge: (w.step2 as any).geoScopes?.metro?.badge || "Recomendado para B2B",
+                },
+                {
+                  id: "national",
+                  title: (w.step2 as any).geoScopes?.national?.title || "Expansión Nacional",
+                  desc: (w.step2 as any).geoScopes?.national?.desc || "Amplía a proveedores certificados en el departamento y a nivel nacional si se agota el inventario local.",
+                  badge: (w.step2 as any).geoScopes?.national?.badge || "Máxima Cobertura",
+                },
+              ].map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setGeoScope(s.id)}
+                  style={{
+                    padding: "14px",
+                    borderRadius: 12,
+                    border: geoScope === s.id ? "2px solid #0284c7" : "1px solid #334155",
+                    background: geoScope === s.id ? "rgba(2, 132, 199, 0.15)" : "#1e293b",
+                    color: "#f8fafc",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+                      <span style={{ fontWeight: 600, fontSize: "0.92rem", color: geoScope === s.id ? "#38bdf8" : "#f8fafc" }}>
+                        {s.title}
+                      </span>
+                      {geoScope === s.id && (
+                        <Check style={{ width: 14, height: 14, color: "#38bdf8" }} />
+                      )}
+                    </div>
+                    <div style={{ fontSize: "0.75rem", color: "#94a3b8", lineHeight: 1.4 }}>
+                      {s.desc}
+                    </div>
+                  </div>
+                  <div style={{ marginTop: 10 }}>
+                    <span
+                      style={{
+                        fontSize: "0.68rem",
+                        padding: "2px 8px",
+                        borderRadius: 10,
+                        background: s.id === "metro_area" ? "rgba(16, 185, 129, 0.15)" : "#0f172a",
+                        color: s.id === "metro_area" ? "#10b981" : "#94a3b8",
+                        border: s.id === "metro_area" ? "1px solid rgba(16, 185, 129, 0.3)" : "1px solid #334155",
+                        fontWeight: 600,
+                      }}
+                    >
+                      {s.badge}
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Collapsible Advanced Filters */}
           <div style={{ marginBottom: 28, background: "#020617", borderRadius: 12, border: "1px solid #334155" }}>
             <button

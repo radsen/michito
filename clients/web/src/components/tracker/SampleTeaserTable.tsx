@@ -81,16 +81,59 @@ export const SampleTeaserTable: React.FC<SampleTeaserTableProps> = ({
   };
 
   const isPartialFill = Boolean(requestedLeads && requestedLeads > totalLeads);
+  const unitRate = totalLeads > 0 ? Math.round(totalAmountCop / totalLeads) : 0;
+  const estimatedCredit = requestedLeads && requestedLeads > totalLeads ? (requestedLeads - totalLeads) * unitRate : 0;
 
   return (
     <div className="teaser-container">
       {isPartialFill && (
-        <div className="fair-price-adjustment-banner" style={{ marginBottom: "16px" }}>
-          <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-          <div className="fair-price-banner-desc">
+        <div
+          style={{
+            marginBottom: "20px",
+            padding: "16px 20px",
+            borderRadius: "12px",
+            background: "rgba(15, 23, 42, 0.8)",
+            border: "1px solid rgba(56, 189, 248, 0.3)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+            <Info className="w-4 h-4 text-sky-400 shrink-0" />
+            <span style={{ fontWeight: 700, fontSize: "0.9rem", color: "#f8fafc" }}>
+              {(dict.tracker as any).fairBillingCardTitle || "Ajuste de Factura por Cobro Justo"}
+            </span>
+          </div>
+          <p style={{ margin: "0 0 12px 0", fontSize: "0.82rem", color: "#94a3b8", lineHeight: 1.45 }}>
             {dict.tracker.fairBillingNotice
               .replace("{requested}", String(requestedLeads))
               .replace("{delivered}", String(totalLeads))}
+          </p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: "10px" }}>
+            <div style={{ background: "#020617", padding: "10px 12px", borderRadius: "8px", border: "1px solid #1e293b" }}>
+              <div style={{ fontSize: "0.72rem", color: "#64748b" }}>
+                {(dict.tracker as any).fairBillingRequested || "Volumen Solicitado"}
+              </div>
+              <div style={{ fontSize: "0.95rem", fontWeight: 700, color: "#94a3b8" }}>
+                {requestedLeads}
+              </div>
+            </div>
+            <div style={{ background: "#020617", padding: "10px 12px", borderRadius: "8px", border: "1px solid rgba(16, 185, 129, 0.4)" }}>
+              <div style={{ fontSize: "0.72rem", color: "#10b981" }}>
+                {(dict.tracker as any).fairBillingDelivered || "Verificados y Entregados"}
+              </div>
+              <div style={{ fontSize: "0.95rem", fontWeight: 700, color: "#10b981" }}>
+                {totalLeads}
+              </div>
+            </div>
+            {estimatedCredit > 0 && (
+              <div style={{ background: "#020617", padding: "10px 12px", borderRadius: "8px", border: "1px solid rgba(56, 189, 248, 0.4)" }}>
+                <div style={{ fontSize: "0.72rem", color: "#38bdf8" }}>
+                  {(dict.tracker as any).fairBillingCredit || "Ajuste / Crédito Automático"}
+                </div>
+                <div style={{ fontSize: "0.95rem", fontWeight: 700, color: "#38bdf8" }}>
+                  -{formatMoney(estimatedCredit, currency)}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -127,10 +170,31 @@ export const SampleTeaserTable: React.FC<SampleTeaserTableProps> = ({
                       </span>
                     )}
                   </div>
-                  {lead.nit && (
-                    <span className="text-xs text-slate-400 font-mono">
-                      {formatTaxId(lead.nit, country)}
-                    </span>
+                  <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                    {lead.nit && (
+                      <span className="text-xs text-slate-400 font-mono">
+                        {formatTaxId(lead.nit, country)}
+                      </span>
+                    )}
+                    {lead.registry_source && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-300 border border-slate-700 font-sans">
+                        {lead.registry_source}
+                      </span>
+                    )}
+                  </div>
+                  {lead.city && (
+                    <div className="flex items-center gap-1.5 mt-1 text-xs">
+                      <span className="text-slate-300 font-normal">{lead.city} {lead.flag || ""}</span>
+                      {lead.concentric_ring === "ring_1" ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-950/70 text-sky-400 border border-sky-800/60 font-sans">
+                          {(dict.tracker as any).matchMetro || "Metro Area (25 km)"}
+                        </span>
+                      ) : lead.concentric_ring && lead.concentric_ring !== "ring_0" ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-400 border border-amber-800/60 font-sans">
+                          {(dict.tracker as any).matchRegional || "Expansión Regional"}
+                        </span>
+                      ) : null}
+                    </div>
                   )}
                 </td>
                 <td>
@@ -141,12 +205,24 @@ export const SampleTeaserTable: React.FC<SampleTeaserTableProps> = ({
                 </td>
                 <td>
                   {lead.email ? (
-                    <span className="email-masked-badge">
-                      <Mail className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span>{lead.email}</span>
-                    </span>
+                    <div>
+                      <span className="email-masked-badge">
+                        <Mail className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span className="text-slate-200">{lead.email}</span>
+                      </span>
+                      <div className="text-[11px] text-emerald-400/90 font-sans mt-0.5 flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        <span>
+                          {lead.email_type === "direct"
+                            ? ((dict.tracker as any).emailDirect || "Correo Corporativo Directo")
+                            : ((dict.tracker as any).emailGeneral || "Contacto Corporativo General")}
+                        </span>
+                      </div>
+                    </div>
                   ) : (
-                    <span className="text-xs text-slate-500 italic">Directorio Base (Tier 1)</span>
+                    <span className="text-xs text-slate-500 italic">
+                      {(dict.tracker as any).emailGeneral || "Contacto Corporativo General"}
+                    </span>
                   )}
                 </td>
                 <td>
@@ -154,6 +230,12 @@ export const SampleTeaserTable: React.FC<SampleTeaserTableProps> = ({
                     <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     <span>{lead.phone || "+57 3•• ••• ••••"}</span>
                   </span>
+                  {lead.is_mobile && (
+                    <div className="text-[11px] text-emerald-400 font-sans mt-0.5 flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                      <span>{(dict.tracker as any).phoneWhatsapp || "WhatsApp Directo"}</span>
+                    </div>
+                  )}
                 </td>
                 <td>
                   <span className="intent-badge">
