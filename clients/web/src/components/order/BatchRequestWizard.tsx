@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useDispatch, useSelector } from "react-redux";
 import { RootState } from "../../store";
 import {
@@ -68,8 +68,9 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
   const [searchMode, setSearchMode] = useState<"natural" | "guided">("natural");
   const [naturalBrief, setNaturalBrief] = useState<string>("");
   const [step1Error, setStep1Error] = useState<string | null>(null);
-  const [selectedCountry, setSelectedCountry] = useState<string>("CO");
-  const [selectedCity, setSelectedCity] = useState<string>("Bogotá");
+  const [selectedCountry, setSelectedCountry] = useState<string>("");
+  const [selectedCity, setSelectedCity] = useState<string>("");
+  const [explicitGeoConfirmed, setExplicitGeoConfirmed] = useState<boolean>(false);
   const [selectedSectorName, setSelectedSectorName] = useState<string>(
     isEn ? "Technology, Software & Cloud" : "Tecnología, Software y Cloud"
   );
@@ -108,6 +109,74 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
       else if (selectedCountry === "EC") setBuyerPhone("+593 ");
     }
   }, [selectedCountry]);
+
+  // Guided Mode fallback initialization
+  useEffect(() => {
+    if (searchMode === "guided" && !selectedCountry) {
+      setSelectedCountry("CO");
+      setSelectedCity("Bogotá");
+    }
+  }, [searchMode, selectedCountry]);
+
+  // Dynamic Geographic & Spatial Intent Detection from NL Brief
+  const detectedGeo = useMemo(() => {
+    if (!naturalBrief.trim()) {
+      return { country: null, city: null, isAmbiguous: false, scope: "metro_area", label: null };
+    }
+    const lower = naturalBrief.toLowerCase();
+
+    // 1. Dominican Republic (including colloquial 'en todo republica', 'toda republica', 'RD')
+    if (/(toda rep[uú]blica dominicana|todo rep[uú]blica dominicana|todo dominicana|toda dominicana|nivel nacional dominicana)/i.test(lower)) {
+      return { country: "DO", city: "Cobertura Nacional (República Dominicana)", isAmbiguous: false, scope: "national", label: "República Dominicana (Nacional) 🇩🇴" };
+    }
+    if (/(toda rep[uú]blica|todo rep[uú]blica|en todo rep[uú]blica|en toda rep[uú]blica|\brd\b|rep[uú]blica dominicana|santo domingo|piantini|naco|bella vista|gazcue|zona colonial)/i.test(lower)) {
+      const city = lower.includes("santiago") ? "Santiago de los Caballeros" : lower.includes("punta cana") ? "Punta Cana" : "Santo Domingo";
+      return { country: "DO", city, isAmbiguous: false, scope: "metro_area", label: `${city}, República Dominicana 🇩🇴` };
+    }
+
+    // 2. Ecuador
+    if (/(todo ecuador|toda ecuador|nivel nacional ecuador|cobertura nacional ecuador)/i.test(lower)) {
+      return { country: "EC", city: "Cobertura Nacional (Ecuador)", isAmbiguous: false, scope: "national", label: "Ecuador (Nacional) 🇪🇨" };
+    }
+    if (/(ecuador|quito|guayaquil|cumbay[aá]|tumbaco|samborond[oó]n|urdesa|cuenca|ambato|manta)/i.test(lower)) {
+      const city = lower.includes("guayaquil") || lower.includes("samborond") ? "Guayaquil" : lower.includes("cuenca") ? "Cuenca" : "Quito";
+      return { country: "EC", city, isAmbiguous: false, scope: "metro_area", label: `${city}, Ecuador 🇪🇨` };
+    }
+
+    // 3. Colombia
+    if (/(toda colombia|todo colombia|todo el pa[ií]s|nivel nacional colombia|cobertura nacional colombia)/i.test(lower)) {
+      return { country: "CO", city: "Cobertura Nacional (Colombia)", isAmbiguous: false, scope: "national", label: "Colombia (Nacional) 🇨🇴" };
+    }
+    if (/(medellin|medellín|el poblado|poblado|laureles|bel[eé]n|envigado|itag[uü][ií]|bello|rionegro)/i.test(lower)) {
+      return { country: "CO", city: "Medellín", isAmbiguous: false, scope: "metro_area", label: "Medellín, Colombia 🇨🇴" };
+    }
+    if (/(bogota|bogotá|chapinero|usaqu[eé]n|chic[oó]|suba|fontib[oó]n|calle 100|calle 72|calle 26)/i.test(lower)) {
+      return { country: "CO", city: "Bogotá", isAmbiguous: false, scope: "metro_area", label: "Bogotá D.C., Colombia 🇨🇴" };
+    }
+    if (lower.includes("cali")) return { country: "CO", city: "Cali", isAmbiguous: false, scope: "metro_area", label: "Cali, Colombia 🇨🇴" };
+    if (lower.includes("barranquilla")) return { country: "CO", city: "Barranquilla", isAmbiguous: false, scope: "metro_area", label: "Barranquilla, Colombia 🇨🇴" };
+    if (lower.includes("cartagena")) return { country: "CO", city: "Cartagena", isAmbiguous: false, scope: "metro_area", label: "Cartagena, Colombia 🇨🇴" };
+    if (lower.includes("bucaramanga")) return { country: "CO", city: "Bucaramanga", isAmbiguous: false, scope: "metro_area", label: "Bucaramanga, Colombia 🇨🇴" };
+    if (lower.includes("pereira")) return { country: "CO", city: "Pereira", isAmbiguous: false, scope: "metro_area", label: "Pereira, Colombia 🇨🇴" };
+    if (lower.includes("manizales")) return { country: "CO", city: "Manizales", isAmbiguous: false, scope: "metro_area", label: "Manizales, Colombia 🇨🇴" };
+
+    // Ambiguity detection
+    if (/(republica|república|el pa[ií]s|nacional)/i.test(lower)) {
+      return { country: null, city: null, isAmbiguous: true, scope: "national", label: null };
+    }
+
+    return { country: null, city: null, isAmbiguous: naturalBrief.trim().length >= 12, scope: "metro_area", label: null };
+  }, [naturalBrief]);
+
+  useEffect(() => {
+    if (searchMode === "natural" && !explicitGeoConfirmed) {
+      if (detectedGeo.country && detectedGeo.city) {
+        setSelectedCountry(detectedGeo.country);
+        setSelectedCity(detectedGeo.city);
+        if (detectedGeo.scope) setGeoScope(detectedGeo.scope);
+      }
+    }
+  }, [searchMode, detectedGeo, explicitGeoConfirmed]);
 
   // Pre-set cities per country
   const countryCities: Record<string, string[]> = {
@@ -192,77 +261,23 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
         return;
       }
       setStep1Error(null);
-      // Fast heuristic extraction
-      const lower = naturalBrief.toLowerCase();
 
-      // 1. Geography & Scope Detection
-      if (/(toda rep[uú]blica dominicana|todo dominicana|toda dominicana|nivel nacional dominicana)/i.test(lower)) {
-        resolvedCountry = "DO";
-        setSelectedCountry("DO");
-        resolvedCity = "Cobertura Nacional (República Dominicana)";
-        resolvedScope = "national";
+      // 1. Resolve geography from detected intent or confirmed state
+      if (detectedGeo.country && detectedGeo.city && !explicitGeoConfirmed) {
+        resolvedCountry = detectedGeo.country;
+        resolvedCity = detectedGeo.city;
+        resolvedScope = detectedGeo.scope;
+        setSelectedCountry(resolvedCountry);
         setSelectedCity(resolvedCity);
         setGeoScope(resolvedScope);
-      } else if (lower.includes("dominicana") || lower.includes("santo domingo")) {
-        resolvedCountry = "DO";
-        setSelectedCountry("DO");
-        resolvedCity = lower.includes("santiago") ? "Santiago de los Caballeros" : "Santo Domingo";
-        setSelectedCity(resolvedCity);
-      } else if (/(todo ecuador|toda ecuador|nivel nacional ecuador|cobertura nacional ecuador)/i.test(lower)) {
-        resolvedCountry = "EC";
-        setSelectedCountry("EC");
-        resolvedCity = "Cobertura Nacional (Ecuador)";
-        resolvedScope = "national";
-        setSelectedCity(resolvedCity);
-        setGeoScope(resolvedScope);
-      } else if (lower.includes("ecuador") || lower.includes("quito") || lower.includes("guayaquil")) {
-        resolvedCountry = "EC";
-        setSelectedCountry("EC");
-        resolvedCity = lower.includes("guayaquil") ? "Guayaquil" : "Quito";
-        setSelectedCity(resolvedCity);
-      } else if (/(toda colombia|todo colombia|todo el pa[ií]s|toda la rep[uú]blica|nivel nacional|cobertura nacional)/i.test(lower)) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Cobertura Nacional (Colombia)";
-        resolvedScope = "national";
-        setSelectedCity(resolvedCity);
-        setGeoScope(resolvedScope);
-      } else if (lower.includes("medellin") || lower.includes("medellín")) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Medellín";
-        setSelectedCity(resolvedCity);
-      } else if (lower.includes("cali")) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Cali";
-        setSelectedCity(resolvedCity);
-      } else if (lower.includes("barranquilla")) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Barranquilla";
-        setSelectedCity(resolvedCity);
-      } else if (lower.includes("cartagena")) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Cartagena";
-        setSelectedCity(resolvedCity);
-      } else if (lower.includes("bucaramanga")) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Bucaramanga";
-        setSelectedCity(resolvedCity);
-      } else if (lower.includes("pereira")) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Pereira";
-        setSelectedCity(resolvedCity);
-      } else if (lower.includes("bogota") || lower.includes("bogotá")) {
-        resolvedCountry = "CO";
-        setSelectedCountry("CO");
-        resolvedCity = "Bogotá";
-        setSelectedCity(resolvedCity);
       }
+
+      if (!resolvedCountry || !resolvedCity) {
+        setStep1Error("Por favor selecciona o confirma el país de cobertura para tu búsqueda antes de continuar.");
+        return;
+      }
+
+      const lower = naturalBrief.toLowerCase();
 
       // 2. Volume Detection
       const volMatch = lower.match(/\b(1000|500|250|100|50)\b/) || lower.match(/\b(\d{2,4})\s*(?:leads|contactos|clientes|empresas|cuentas|proveedores)\b/);
@@ -554,6 +569,157 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
                   </span>
                 )}
 
+                {/* Assigned Coverage Badge (When resolved & confirmed) */}
+                {selectedCountry && selectedCity && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      padding: "8px 12px",
+                      borderRadius: 8,
+                      background: "rgba(16, 185, 129, 0.08)",
+                      border: "1px solid rgba(16, 185, 129, 0.25)",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <MapPin style={{ width: 15, height: 15, color: "#34d399", flexShrink: 0 }} />
+                      <span style={{ fontSize: "0.8rem", color: "#e2e8f0" }}>
+                        <strong>{isEn ? "Assigned Coverage:" : "Cobertura Asignada:"}</strong>{" "}
+                        {selectedCity}{" "}
+                        {selectedCountry === "CO" ? "🇨🇴" : selectedCountry === "DO" ? "🇩🇴" : selectedCountry === "EC" ? "🇪🇨" : ""}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCountry("");
+                        setSelectedCity("");
+                        setExplicitGeoConfirmed(false);
+                      }}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#94a3b8",
+                        fontSize: "0.75rem",
+                        cursor: "pointer",
+                        textDecoration: "underline",
+                        padding: 0,
+                      }}
+                    >
+                      {isEn ? "Change location" : "Cambiar ubicación"}
+                    </button>
+                  </div>
+                )}
+
+                {/* Geographic Disambiguation Card */}
+                {(!selectedCountry || !selectedCity || detectedGeo.isAmbiguous) && naturalBrief.trim().length >= 4 && (
+                  <div
+                    style={{
+                      marginTop: 12,
+                      padding: "12px 14px",
+                      borderRadius: 10,
+                      background: "rgba(245, 158, 11, 0.08)",
+                      border: "1px solid rgba(245, 158, 11, 0.3)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                      <MapPin style={{ width: 16, height: 16, color: "#f59e0b", flexShrink: 0 }} />
+                      <span style={{ fontSize: "0.82rem", fontWeight: 600, color: "#fef3c7" }}>
+                        {isEn ? "Which country / jurisdiction should we audit?" : "¿En qué país o jurisdicción buscas prospectos?"}
+                      </span>
+                    </div>
+                    <p style={{ fontSize: "0.75rem", color: "#d1d5db", margin: "0 0 10px 0" }}>
+                      {isEn
+                        ? "Select your target market so we query the official commercial registry and verify real active companies:"
+                        : "Selecciona el mercado objetivo para auditar el registro mercantil correspondiente y certificar empresas activas:"}
+                    </p>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCountry("DO");
+                          setSelectedCity(naturalBrief.toLowerCase().includes("santiago") ? "Santiago de los Caballeros" : "Santo Domingo");
+                          setExplicitGeoConfirmed(true);
+                          if (step1Error) setStep1Error(null);
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "6px 12px",
+                          borderRadius: 8,
+                          background: selectedCountry === "DO" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                          border: selectedCountry === "DO" ? "1px solid #38bdf8" : "1px solid #334155",
+                          color: "#f8fafc",
+                          fontSize: "0.8rem",
+                          cursor: "pointer",
+                          fontWeight: 500,
+                        }}
+                      >
+                        <span>🇩🇴 República Dominicana</span>
+                        <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Santo Domingo)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCountry("CO");
+                          const bLow = naturalBrief.toLowerCase();
+                          const city = bLow.includes("medellin") || bLow.includes("medellín") || bLow.includes("poblado") ? "Medellín" : "Bogotá";
+                          setSelectedCity(city);
+                          setExplicitGeoConfirmed(true);
+                          if (step1Error) setStep1Error(null);
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "6px 12px",
+                          borderRadius: 8,
+                          background: selectedCountry === "CO" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                          border: selectedCountry === "CO" ? "1px solid #38bdf8" : "1px solid #334155",
+                          color: "#f8fafc",
+                          fontSize: "0.8rem",
+                          cursor: "pointer",
+                          fontWeight: 500,
+                        }}
+                      >
+                        <span>🇨🇴 Colombia</span>
+                        <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Medellín / Bogotá)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCountry("EC");
+                          const bLow = naturalBrief.toLowerCase();
+                          const city = bLow.includes("guayaquil") ? "Guayaquil" : "Quito";
+                          setSelectedCity(city);
+                          setExplicitGeoConfirmed(true);
+                          if (step1Error) setStep1Error(null);
+                        }}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
+                          padding: "6px 12px",
+                          borderRadius: 8,
+                          background: selectedCountry === "EC" ? "rgba(56, 189, 248, 0.2)" : "#1e293b",
+                          border: selectedCountry === "EC" ? "1px solid #38bdf8" : "1px solid #334155",
+                          color: "#f8fafc",
+                          fontSize: "0.8rem",
+                          cursor: "pointer",
+                          fontWeight: 500,
+                        }}
+                      >
+                        <span>🇪🇨 Ecuador</span>
+                        <span style={{ fontSize: "0.7rem", color: "#94a3b8" }}>(Quito / Guayaquil)</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Intent Ambiguity Disambiguation Card */}
                 {isAmbiguousIntent && (
                   <div
@@ -668,9 +834,12 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
                       const c = e.target.value;
                       setSelectedCountry(c);
                       setSelectedCity((countryCities[c] || [])[0] || "");
+                      setExplicitGeoConfirmed(true);
+                      if (step1Error) setStep1Error(null);
                     }}
                     style={{ width: "100%", padding: "10px", borderRadius: 8, background: "#020617", color: "#fff", border: "1px solid #334155" }}
                   >
+                    {!selectedCountry && <option value="" disabled>{isEn ? "Select Country..." : "Selecciona un país..."}</option>}
                     {Object.values(SUPPORTED_COUNTRIES).filter((c) => countryCities[c.code]).map((c) => (
                       <option key={c.code} value={c.code}>{c.name} {c.flag}</option>
                     ))}
@@ -681,9 +850,14 @@ export const BatchRequestWizard: React.FC<BatchRequestWizardProps> = ({
                   <label style={{ fontSize: "0.75rem", color: "#94a3b8", display: "block", marginBottom: 4 }}>{w.step1.cityLabel}</label>
                   <select
                     value={selectedCity}
-                    onChange={(e) => setSelectedCity(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedCity(e.target.value);
+                      setExplicitGeoConfirmed(true);
+                      if (step1Error) setStep1Error(null);
+                    }}
                     style={{ width: "100%", padding: "10px", borderRadius: 8, background: "#020617", color: "#fff", border: "1px solid #334155" }}
                   >
+                    {!selectedCity && <option value="" disabled>{isEn ? "Select City..." : "Selecciona una ciudad..."}</option>}
                     {(countryCities[selectedCountry] || []).map((ct) => (
                       <option key={ct} value={ct}>{ct}</option>
                     ))}

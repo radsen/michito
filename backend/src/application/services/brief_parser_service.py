@@ -79,13 +79,31 @@ GEO_CITY_REGISTRY = {
     "antioquia": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
     "valle de aburra": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
     "aburra": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
+    "el poblado": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
+    "poblado": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
+    "laureles": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
+    "belen": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
+    "belén": {"country": "CO", "city": "Medellín", "department": "Antioquia"},
     "envigado": {"country": "CO", "city": "Envigado", "department": "Antioquia"},
     "itagui": {"country": "CO", "city": "Itagüí", "department": "Antioquia"},
     "itagüi": {"country": "CO", "city": "Itagüí", "department": "Antioquia"},
     "bello": {"country": "CO", "city": "Bello", "department": "Antioquia"},
+    "rionegro": {"country": "CO", "city": "Rionegro", "department": "Antioquia"},
+    "oriente antioqueño": {"country": "CO", "city": "Rionegro", "department": "Antioquia"},
     "bogota": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
     "bogotá": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
     "cundinamarca": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "chapinero": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "usaquen": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "usaquén": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "chico": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "chicó": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "suba": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "fontibon": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "fontibón": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "calle 72": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "calle 100": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
+    "calle 26": {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."},
     "santiago de cali": {"country": "CO", "city": "Cali", "department": "Valle del Cauca"},
     "cali": {"country": "CO", "city": "Cali", "department": "Valle del Cauca"},
     "valle del cauca": {"country": "CO", "city": "Cali", "department": "Valle del Cauca"},
@@ -104,23 +122,86 @@ GEO_CITY_REGISTRY = {
     # Dominican Republic 🇩🇴
     "santo domingo": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
     "distrito nacional": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "piantini": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "naco": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "bella vista": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "gazcue": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "zona colonial": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
     "santiago de los caballeros": {"country": "DO", "city": "Santiago", "department": "Santiago"},
     "santiago": {"country": "DO", "city": "Santiago", "department": "Santiago"},
     "punta cana": {"country": "DO", "city": "Punta Cana", "department": "La Altagracia"},
+    "en todo republica": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "todo republica": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "toda republica": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "toda la republica": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "toda la república": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "todo republica dominicana": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "toda republica dominicana": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "toda república dominicana": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
     "republica dominicana": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
     "república dominicana": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
+    "rd": {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"},
 
     # Ecuador 🇪🇨
     "quito": {"country": "EC", "city": "Quito", "department": "Pichincha"},
     "pichincha": {"country": "EC", "city": "Quito", "department": "Pichincha"},
+    "cumbaya": {"country": "EC", "city": "Quito", "department": "Pichincha"},
+    "cumbayá": {"country": "EC", "city": "Quito", "department": "Pichincha"},
+    "tumbaco": {"country": "EC", "city": "Quito", "department": "Pichincha"},
+    "la mariscal": {"country": "EC", "city": "Quito", "department": "Pichincha"},
     "guayaquil": {"country": "EC", "city": "Guayaquil", "department": "Guayas"},
     "guayas": {"country": "EC", "city": "Guayaquil", "department": "Guayas"},
+    "samborondon": {"country": "EC", "city": "Guayaquil", "department": "Guayas"},
+    "samborondón": {"country": "EC", "city": "Guayaquil", "department": "Guayas"},
+    "urdesa": {"country": "EC", "city": "Guayaquil", "department": "Guayas"},
+    "puerto santa ana": {"country": "EC", "city": "Guayaquil", "department": "Guayas"},
     "cuenca": {"country": "EC", "city": "Cuenca", "department": "Azuay"},
     "azuay": {"country": "EC", "city": "Cuenca", "department": "Azuay"},
     "ambato": {"country": "EC", "city": "Ambato", "department": "Tungurahua"},
     "manta": {"country": "EC", "city": "Manta", "department": "Manabí"},
     "ecuador": {"country": "EC", "city": "Quito", "department": "Pichincha"},
 }
+
+
+def extract_geo_coordinates(text: str) -> Optional[Dict[str, Any]]:
+    """
+    Extracts decimal GPS coordinates (lat, lon) and reverse-geocodes them
+    to the corresponding country, city, and department in CO, DO, or EC.
+    """
+    coord_match = re.search(r"(-?\d{1,2}\.\d{3,8})\s*,\s*(-?\d{1,3}\.\d{3,8})", text)
+    if not coord_match:
+        return None
+    try:
+        lat = float(coord_match.group(1))
+        lon = float(coord_match.group(2))
+        # Colombia bounds (Lat 0.5 to 13.0 N, Lon -79.0 to -67.0 W)
+        if 0.5 <= lat <= 13.0 and -79.0 <= lon <= -67.0:
+            if 5.8 <= lat <= 6.6 and -76.0 <= lon <= -75.2:
+                return {"country": "CO", "city": "Medellín", "department": "Antioquia"}
+            elif 4.2 <= lat <= 5.1 and -74.5 <= lon <= -73.8:
+                return {"country": "CO", "city": "Bogotá", "department": "Bogotá D.C."}
+            elif 3.1 <= lat <= 3.8 and -76.8 <= lon <= -76.2:
+                return {"country": "CO", "city": "Cali", "department": "Valle del Cauca"}
+            elif 10.6 <= lat <= 11.3 and -75.2 <= lon <= -74.5:
+                return {"country": "CO", "city": "Barranquilla", "department": "Atlántico"}
+            return {"country": "CO", "city": "Colombia", "department": "Nacional"}
+        # Dominican Republic bounds (Lat 17.5 to 20.2 N, Lon -72.2 to -68.0 W)
+        elif 17.5 <= lat <= 20.2 and -72.2 <= lon <= -68.0:
+            if 18.2 <= lat <= 18.7 and -70.2 <= lon <= -69.6:
+                return {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"}
+            elif 19.2 <= lat <= 19.7 and -70.9 <= lon <= -70.4:
+                return {"country": "DO", "city": "Santiago", "department": "Santiago"}
+            return {"country": "DO", "city": "Santo Domingo", "department": "Distrito Nacional"}
+        # Ecuador bounds (Lat -5.2 to 1.6 S/N, Lon -81.5 to -75.0 W)
+        elif -5.2 <= lat <= 1.6 and -81.5 <= lon <= -75.0:
+            if -0.5 <= lat <= 0.1 and -78.8 <= lon <= -78.2:
+                return {"country": "EC", "city": "Quito", "department": "Pichincha"}
+            elif -2.5 <= lat <= -1.9 and -80.2 <= lon <= -79.6:
+                return {"country": "EC", "city": "Guayaquil", "department": "Guayas"}
+            return {"country": "EC", "city": "Quito", "department": "Pichincha"}
+    except Exception:
+        pass
+    return None
 
 BUYER_DIRECTIONALITY_TRIGGERS = [
     "comprar", "compro", "adquirir", "adquisicion", "adquisición",
@@ -208,6 +289,15 @@ class BriefParserService:
 
         parsed["ciiu_codes"] = validated_codes
 
+        # Top-level spatial shortcuts
+        locs = parsed.get("locations", [])
+        if locs:
+            parsed["country"] = locs[0].get("country", "CO")
+            parsed["city"] = locs[0].get("city", "Bogotá")
+        else:
+            parsed["country"] = "CO"
+            parsed["city"] = "Bogotá"
+
         # Persist to database if adapter available
         query_id = None
         if self.sql_adapter and hasattr(self.sql_adapter, "log_search_intent_query"):
@@ -250,6 +340,13 @@ class BriefParserService:
         seen_cities = set()
         primary_country = "CO"
 
+        # Check for GPS coordinates first (e.g. 6.2442, -75.5812)
+        coord_loc = extract_geo_coordinates(prompt)
+        if coord_loc:
+            detected_locations.append(coord_loc)
+            primary_country = coord_loc["country"]
+            seen_cities.add(f"{coord_loc['country']}_{coord_loc['city']}")
+
         # Search for exact city/country tokens, prioritizing longer multi-word tokens first
         sorted_tokens = sorted(GEO_CITY_REGISTRY.keys(), key=len, reverse=True)
         for token in sorted_tokens:
@@ -261,9 +358,16 @@ class BriefParserService:
                     detected_locations.append(geo_info)
                     primary_country = geo_info["country"]
 
-        # Default to Medellín CO if none found
+        geographic_ambiguity = False
+        suggested_jurisdictions = []
+        # If no explicit locations were found in the text
         if not detected_locations:
-            detected_locations.append({"country": "CO", "city": "Medellín", "department": "Antioquia"})
+            geographic_ambiguity = True
+            suggested_jurisdictions = ["CO", "DO", "EC"]
+            detected_locations.append({"country": "CO", "city": "Colombia", "department": "Nacional"})
+        elif any(k in lower for k in ("republica", "la republica", "el pais", "el país")) and len(detected_locations) == 1 and not any(c in lower for c in ("dominicana", "colombia", "ecuador", "bogota", "medellin", "santo domingo", "quito")):
+            geographic_ambiguity = True
+            suggested_jurisdictions = ["DO", "CO"]
 
         # 3. Volume / Limit & Location Allocation
         # Match explicit lead allocations per city (e.g. "Cali unas 50 y Barranquilla 40 y en todo Colombia otras 10")
@@ -474,6 +578,8 @@ class BriefParserService:
             "roles": roles[:5],
             "locations": location_allocations,
             "geographic_scope": geographic_scope,
+            "geographic_ambiguity": geographic_ambiguity,
+            "suggested_jurisdictions": suggested_jurisdictions,
             "limit": limit,
             "tier": tier,
             "tier_notice": tier_notice,
@@ -508,6 +614,8 @@ class BriefParserService:
             '  "ciiu_codes": ["3 to 6 official 4-digit ISIC/CIIU codes of the TARGET COMPANIES (e.g. if selling ConTech/blueprints: construction companies 4111, 4112, civil works 4290, engineering/architecture firms 7110; if selling e-commerce logistics: online retail stores 4791, 4771)"],\n'
             '  "roles": ["Target executive decision-maker titles (e.g. Director de Obra, Gerente de Proyectos, BIM Manager)"],\n'
             '  "locations": [{"country": "CO"|"DO"|"EC", "region": "Department/State", "city": "City name", "allocated_leads": 15}],\n'
+            '  "geographic_ambiguity": true or false,\n'
+            '  "suggested_jurisdictions": ["DO", "CO", "EC"],\n'
             '  "limit": integer total volume (default 25),\n'
             '  "tier": 1 (directory) | 2 (decision maker email+phone) | 3 (financial EBITDA / litigation audit, ONLY if all locations are in CO),\n'
             '  "rfq_specifications": "tender requirements or null",\n'
@@ -518,7 +626,8 @@ class BriefParserService:
             "CRITICAL RULES:\n"
             "1. 'keywords_include' MUST ONLY contain specific industry/product nouns or compound phrases (e.g. 'constructora', 'obras civiles', 'edificaciones', 'alimentos'). NEVER output solitary generic words like 'desarrollo', 'distribuidora', 'empresa', 'proveedor', 'mayorista', 'fabricante', 'soluciones', or 'servicios'.\n"
             "2. If the user allocates specific counts per city (e.g. 'Cali unas 50 y Barranquilla 40 y en todo Colombia 10'), allocate exact numbers in 'allocated_leads' for each location.\n"
-            "3. Tier 3 is strictly restricted to orders where 100% of locations are in Colombia ('CO'). If locations include 'DO', 'EC', or are mixed, tier MUST be 2 or 1."
+            "3. Tier 3 is strictly restricted to orders where 100% of locations are in Colombia ('CO'). If locations include 'DO', 'EC', or are mixed, tier MUST be 2 or 1.\n"
+            "4. SPATIAL & REGIONAL DISAMBIGUATION: If the user mentions 'republica', 'en toda republica', 'RD', 'Piantini', 'Naco', 'Santo Domingo', resolve country to 'DO' (Dominican Republic). If the user mentions street addresses or coordinates, reverse-geocode to the corresponding municipality/country. If location is genuinely ambiguous or omitted, set 'geographic_ambiguity': true and list suggested_jurisdictions."
         )
 
         body = {
@@ -577,6 +686,12 @@ class BriefParserService:
                 "debido a la centralización pública de estados contables en la Superintendencia de Sociedades. Para pedidos con "
                 "cobertura en Ecuador o República Dominicana, el nivel estándar de prospección comercial es Tier 2 (Contactos Directos Verificados)."
             )
+
+        # Ambiguity sanitization
+        if "geographic_ambiguity" not in result:
+            result["geographic_ambiguity"] = False
+        if "suggested_jurisdictions" not in result:
+            result["suggested_jurisdictions"] = []
 
         # Financial Observability: Record Token Usage & Incurred Cost
         prompt_tokens = usage_data.get("promptTokenCount", 0)

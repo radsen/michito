@@ -994,6 +994,20 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
                     resolved_ciius = parsed_intent["ciiu_codes"]
                 if not payload.request.directionality and parsed_intent.get("directionality"):
                     payload.request.directionality = parsed_intent["directionality"]
+
+                # Spatial Resolution alignment: If prompt explicitly specifies DO, EC or specific geography
+                detected_locs = parsed_intent.get("locations") or []
+                if detected_locs:
+                    primary_loc = detected_locs[0]
+                    detected_country = primary_loc.get("country")
+                    raw_text_lower = resolved_keywords[0].lower()
+                    if detected_country and detected_country in ("DO", "EC"):
+                        if any(k in raw_text_lower for k in ("republica", "república", "dominicana", "santo domingo", "santiago", "punta cana", "quito", "guayaquil", "cuenca", "ecuador", "rd")):
+                            payload.request.country = detected_country
+                            resolved_city = primary_loc.get("city") or ("Santo Domingo" if detected_country == "DO" else "Quito")
+                            currency = "USD" if detected_country == "EC" else "DOP"
+                    elif detected_country == "CO" and any(k in raw_text_lower for k in ("bogota", "bogotá", "medellin", "medellín", "cali", "barranquilla", "cartagena", "bucaramanga", "pereira")):
+                        resolved_city = primary_loc.get("city", resolved_city)
             except Exception as e_bp:
                 logger.warning(f"Keywords brief auto-cleansing skipped: {e_bp}")
 
