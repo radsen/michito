@@ -63,6 +63,28 @@ echo "==========================================================================
 # 2. Set active GCP project context
 $GCLOUD config set project "${PROJECT_ID}" --quiet
 
+# 2.1 Load Optional API Tokens from .env.${ENV} / .env.stg
+ENV_OVERRIDE_FILE=".env.${ENV}"
+if [ ! -f "${ENV_OVERRIDE_FILE}" ] && [ "${ENV}" = "staging" ] && [ -f ".env.stg" ]; then
+    ENV_OVERRIDE_FILE=".env.stg"
+fi
+
+EXTRA_ENV_VARS=""
+if [ -f "${ENV_OVERRIDE_FILE}" ]; then
+    echo "--> Reading environment configurations from ${ENV_OVERRIDE_FILE}..."
+    while IFS='=' read -r key val || [ -n "$key" ]; do
+        clean_key=$(echo "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        clean_val=$(echo "$val" | sed -e 's/[[:space:]]*#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+        case "$clean_key" in
+            SECOP_APP_TOKEN|DGCP_API_KEY)
+                if [ -n "$clean_val" ]; then
+                    EXTRA_ENV_VARS="${EXTRA_ENV_VARS},${clean_key}=${clean_val}"
+                fi
+                ;;
+        esac
+    done < "${ENV_OVERRIDE_FILE}"
+fi
+
 # 3. Enable Cloud Scheduler API if not already active
 echo ""
 echo "--> [1/4] Ensuring Cloud Scheduler API is enabled..."
@@ -83,8 +105,8 @@ $GCLOUD run jobs deploy "${JOB_NAME}" \
     --task-timeout=3600s \
     --cpu=2 \
     --memory=2Gi \
-    --set-env-vars="ENVIRONMENT=${ENV},GCP_PROJECT_ID=${PROJECT_ID},SODA_USE_LIVE_API=true,PREWARM_COUNTRIES=CO:DO:EC,PREWARM_LIMIT_PER_CITY=50,PREWARM_MAX_WORKERS=8" \
-    --set-secrets="DATABASE_URL=DATABASE_URL:latest,SECOP_APP_TOKEN=SECOP_APP_TOKEN:latest,DGCP_API_KEY=DGCP_API_KEY:latest" \
+    --set-env-vars="ENVIRONMENT=${ENV},GCP_PROJECT_ID=${PROJECT_ID},SODA_USE_LIVE_API=true,PREWARM_COUNTRIES=CO:DO:EC,PREWARM_LIMIT_PER_CITY=50,PREWARM_MAX_WORKERS=8${EXTRA_ENV_VARS}" \
+    --set-secrets="DATABASE_URL=DATABASE_URL:latest" \
     --quiet
 
 # 5. Resolve Compute Service Account and Grant Invoker IAM Role
