@@ -543,6 +543,19 @@ Equipo Michito Intent Engine
         amount_cents = payment_info.get("amount_in_cents") or 0
         currency = payment_info.get("currency") or "COP"
 
+        total_cop = order.get("total_price_cop") or payment_info.get("total_price_cop")
+        if not total_cop and currency != "COP" and amount_cents > 0:
+            try:
+                from src.domain.services.trm_service import TrmExchangeRateService
+                fx = TrmExchangeRateService.get_instance().convert(
+                    amount=amount_cents / 100.0,
+                    from_currency=currency,
+                    to_currency="COP"
+                )
+                total_cop = fx.get("amount_in_cop")
+            except Exception:
+                total_cop = None
+
         base_url = (
             os.environ.get("FRONTEND_URL")
             or os.environ.get("BASE_URL")
@@ -573,6 +586,7 @@ Equipo Michito Intent Engine
             amount_cents=amount_cents,
             currency=currency,
             review_url=review_url,
+            total_cop=total_cop,
         )
         text_content = self._render_review_email_text(
             buyer_name=buyer_name,
@@ -584,6 +598,7 @@ Equipo Michito Intent Engine
             amount_cents=amount_cents,
             currency=currency,
             review_url=review_url,
+            total_cop=total_cop,
         )
         whatsapp_text = self._render_review_whatsapp_text(
             buyer_name=buyer_name,
@@ -640,12 +655,15 @@ Equipo Michito Intent Engine
         amount_cents: int,
         currency: str,
         review_url: str,
+        total_cop: Optional[float] = None,
     ) -> str:
-        quote_formatted = (
-            f"${amount_cents // 100:,.0f} {currency}"
-            if amount_cents > 0
-            else "Cotización Fair-Price por volumen"
-        )
+        if amount_cents > 0:
+            if currency != "COP" and total_cop and total_cop > 0:
+                quote_formatted = f"${amount_cents // 100:,.0f} {currency} (~${round(total_cop):,} COP)"
+            else:
+                quote_formatted = f"${amount_cents // 100:,.0f} {currency}"
+        else:
+            quote_formatted = "Cotización Fair-Price por volumen"
         fair_price_banner = ""
         if verified_yield < requested_limit:
             fair_price_banner = f"""
@@ -726,12 +744,15 @@ Equipo Michito Intent Engine
         amount_cents: int,
         currency: str,
         review_url: str,
+        total_cop: Optional[float] = None,
     ) -> str:
-        quote_formatted = (
-            f"${amount_cents // 100:,.0f} {currency}"
-            if amount_cents > 0
-            else "Cotización Fair-Price por volumen"
-        )
+        if amount_cents > 0:
+            if currency != "COP" and total_cop and total_cop > 0:
+                quote_formatted = f"${amount_cents // 100:,.0f} {currency} (~${round(total_cop):,} COP)"
+            else:
+                quote_formatted = f"${amount_cents // 100:,.0f} {currency}"
+        else:
+            quote_formatted = "Cotización Fair-Price por volumen"
         fair_price_text = ""
         if verified_yield < requested_limit:
             fair_price_text = (

@@ -276,3 +276,41 @@ def test_wompi_signature_tampering_rejected(client, sql_adapter):
     unmodified = sql_adapter.get_order(oid)
     assert unmodified["payment"]["status"] == "pending"
     assert unmodified["status"] == "awaiting_payment"
+
+
+def test_cross_currency_wompi_signature_always_in_cop(client, sql_adapter, monkeypatch):
+    """
+    Verifies that for cross-border orders (e.g. Dominican Republic DOP or Ecuador USD),
+    the Wompi integrity signature is computed using amount_in_cents_cop and 'COP' currency.
+    """
+    monkeypatch.setenv("WOMPI_INTEGRITY_SECRET", "test_secret_xyz123")
+    order = sql_adapter.create_order(
+        client_name="Andres Londoño",
+        client_email="auxiliar.operaciones@tinkko.com",
+        client_phone="+573001234567",
+        campaign_id="lockers_santo_domingo",
+        city="Santo Domingo",
+        country="DO",
+        currency="DOP",
+        limit=50,
+        status="awaiting_payment",
+        payment_amount_in_cents=140000,
+    )
+    oid = order["order_id"]
+
+    res = client.get(f"/api/v1/orders/{oid}")
+    assert res.status_code == 200
+    data = res.json()
+
+    # Verify that amount_in_cents_cop is populated
+    assert "amount_in_cents_cop" in data
+    amount_cop_cents = int(data["amount_in_cents_cop"])
+    assert amount_cop_cents > 0
+
+    # Compute expected signature: SHA256(reference + amount_cop_cents + "COP" + secret)
+    expected_raw = f"{oid}{amount_cop_cents}COPtest_secret_xyz123"
+    expected_sig = hashlib.sha256(expected_raw.encode("utf-8")).hexdigest()
+
+    assert data["payment"]["integrity_signature"] == expected_sig
+    assert data["integrity_signature"] == expected_sig
+

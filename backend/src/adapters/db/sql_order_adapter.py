@@ -369,8 +369,11 @@ class SqlOrderAdapter:
                     to_currency="COP"
                 )
                 d["total_price_cop"] = fx["amount_in_cop"]
-                d["amount_in_cents_cop"] = fx["amount_in_cop"] * 100
+                d["amount_in_cents_cop"] = int(round(fx["amount_in_cop"] * 100))
                 d["exchange_rate"] = fx.get("rate_used", 1.0)
+                if isinstance(d.get("payment"), dict):
+                    d["payment"]["total_price_cop"] = d["total_price_cop"]
+                    d["payment"]["amount_in_cents_cop"] = d["amount_in_cents_cop"]
                 d["error_message"] = getattr(order_obj, "error_message", None)
                 is_paid = (d.get("status") == "paid") or ((payment.get("status") or "").lower() in ("approved", "paid"))
                 d["csv_download_url"] = f"/api/v1/orders/{order_id}/download/csv" if is_paid else None

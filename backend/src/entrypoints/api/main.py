@@ -1093,13 +1093,17 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
         )
 
         # Server-side Wompi integrity signature generation (safe: secret never exposed to client)
+        # Wompi gateway settlements are always processed strictly in COP
         wompi_integrity_secret = os.environ.get("WOMPI_INTEGRITY_SECRET", "").strip()
         integrity_signature = ""
-        if wompi_integrity_secret and amount_in_cents_cop > 0:
-            raw_sig = f"{order['order_id']}{amount_in_cents_cop}{currency}{wompi_integrity_secret}"
+        wompi_amount_cents = int(round(amount_in_cents_cop))
+        if wompi_integrity_secret and wompi_amount_cents > 0:
+            raw_sig = f"{order['order_id']}{wompi_amount_cents}COP{wompi_integrity_secret}"
             integrity_signature = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
             if "payment" in order:
                 order["payment"]["integrity_signature"] = integrity_signature
+                order["payment"]["amount_in_cents_cop"] = wompi_amount_cents
+                order["payment"]["total_price_cop"] = total_price_cop
 
         return {
             "status": "success",
@@ -1182,16 +1186,40 @@ def get_prospecting_order(order_id: str):
         order["payment"]["wompi_public_key"] = wompi_pk
 
     # Pre-compute cryptographic integrity signature so frontend never holds the secret
-    amount_in_cents = (
-        order.get("payment", {}).get("amount_in_cents")
-        or order.get("amount_in_cents_cop")
-        or order.get("amount_in_cents")
+    # Wompi gateway settlements are always processed in COP
+    wompi_amount_cents = int(round(
+        order.get("amount_in_cents_cop")
+        or (order.get("total_price_cop", 0) * 100)
+        or (order.get("payment", {}).get("amount_in_cents_cop") if isinstance(order.get("payment"), dict) else 0)
+        or (order.get("payment", {}).get("total_price_cop", 0) * 100 if isinstance(order.get("payment"), dict) else 0)
+        or (order.get("payment", {}).get("amount_in_cents") if isinstance(order.get("payment"), dict) and order.get("payment", {}).get("currency") == "COP" else 0)
+        or (order.get("amount_in_cents") if order.get("currency") == "COP" else 0)
         or 0
-    )
-    currency = order.get("payment", {}).get("currency") or order.get("payment_currency") or order.get("currency") or "COP"
-    if wompi_integrity_secret and amount_in_cents > 0:
-        raw_sig = f"{order_id}{amount_in_cents}{currency}{wompi_integrity_secret}"
+    ))
+    # Fallback TRM conversion if amount_in_cents_cop was not pre-calculated
+    if wompi_amount_cents == 0 and isinstance(order.get("payment"), dict) and (order["payment"].get("amount_in_cents") or 0) > 0:
+        try:
+            from src.domain.services.trm_service import TrmExchangeRateService
+            raw_c = order["payment"]["amount_in_cents"]
+            curr_c = order["payment"].get("currency") or order.get("currency") or "COP"
+            fx = TrmExchangeRateService.get_instance().convert(
+                amount=raw_c / 100.0,
+                from_currency=curr_c,
+                to_currency="COP"
+            )
+            wompi_amount_cents = int(round(fx["amount_in_cop"] * 100))
+            order["amount_in_cents_cop"] = wompi_amount_cents
+            order["total_price_cop"] = fx["amount_in_cop"]
+            order["payment"]["amount_in_cents_cop"] = wompi_amount_cents
+            order["payment"]["total_price_cop"] = fx["amount_in_cop"]
+        except Exception as e_fx:
+            logger.warning(f"Fallback TRM conversion for Wompi signature failed: {e_fx}")
+
+    if wompi_integrity_secret and wompi_amount_cents > 0:
+        raw_sig = f"{order_id}{wompi_amount_cents}COP{wompi_integrity_secret}"
         sig = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
+        if "payment" not in order or not isinstance(order["payment"], dict):
+            order["payment"] = {}
         order["payment"]["integrity_signature"] = sig
         order["integrity_signature"] = sig
     return order

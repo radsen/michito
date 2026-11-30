@@ -46,10 +46,14 @@ export const WompiCheckoutModal: React.FC = () => {
 
   if (!isWompiModalOpen) return null;
 
-  const resolvedAmountInCents =
+  const resolvedAmountInCents = Math.round(
     orderData?.amount_in_cents_cop ||
-    (orderData?.total_price_cop ? Math.round(orderData.total_price_cop * 100) : null) ||
-    (totalCop > 0 ? Math.round(totalCop * 100) : orderData?.amount_in_cents || totalAmountInCents);
+    (orderData as any)?.payment?.amount_in_cents_cop ||
+    (orderData?.total_price_cop ? orderData.total_price_cop * 100 : null) ||
+    ((orderData as any)?.payment?.total_price_cop ? (orderData as any).payment.total_price_cop * 100 : null) ||
+    (orderData?.currency === "COP" ? orderData?.amount_in_cents : null) ||
+    (totalCop > 0 ? totalCop * 100 : orderData?.amount_in_cents || totalAmountInCents)
+  );
   const WOMPI_PUBLIC_KEY =
     (orderData as any)?.payment?.wompi_public_key ||
     (import.meta as any).env?.VITE_WOMPI_PUBLIC_KEY ||
@@ -221,8 +225,8 @@ export const WompiCheckoutModal: React.FC = () => {
           <div className="summary-row">
             <span>{dict.checkout.totalAmount}</span>
             <span className="text-xl font-bold text-emerald-400">
-              {currency !== "COP"
-                ? `${formatCurrencyAmount(total, currency)} (${formatCop(resolvedAmountInCents / 100)} COP)`
+              {(orderData?.currency || currency) !== "COP" && (orderData?.amount_in_cents || total > 0)
+                ? `${formatCurrencyAmount((orderData?.amount_in_cents ? orderData.amount_in_cents / 100 : total), (orderData?.currency || currency) as any)} (${formatCop(resolvedAmountInCents / 100)} COP)`
                 : `${formatCop(resolvedAmountInCents / 100)} COP`}
             </span>
           </div>

@@ -285,3 +285,48 @@ def test_omnichannel_delivery_never_attaches_gcs_files_on_unpaid_reviews(mock_sm
         assert "prospectos" not in content_disposition
         assert "dossier" not in content_disposition
 
+
+def test_omnichannel_delivery_cross_currency_dual_quote_display(tmp_path, monkeypatch):
+    """
+    Verifies that for cross-border queries (e.g. Dominican Republic DOP),
+    the email quote displays both the local currency amount and the estimated COP equivalent.
+    """
+    monkeypatch.setenv("FRONTEND_URL", "https://michito.co")
+    adapter = OmnichannelDeliveryAdapter()
+    adapter.dispatched_emails_dir = tmp_path / "dispatched_emails"
+    adapter.dispatched_whatsapp_dir = tmp_path / "dispatched_whatsapp"
+    adapter.dispatched_emails_dir.mkdir(parents=True, exist_ok=True)
+    adapter.dispatched_whatsapp_dir.mkdir(parents=True, exist_ok=True)
+
+    order = {
+        "order_id": "ord_cross_dop_test",
+        "client": {
+            "name": "Andres Londoño",
+            "email": "andres@tinkko.com",
+            "phone": "+573001234567",
+        },
+        "request": {
+            "city": "Santo Domingo",
+            "country": "DO",
+            "campaign_id": "lockers_santo_domingo",
+        },
+        "requested_limit": 50,
+        "verified_yield": 14,
+        "payment": {
+            "amount_in_cents": 140000,
+            "currency": "DOP",
+        },
+        "total_price_cop": 80962.0,
+    }
+
+    success = adapter.send_ready_for_review_notification(order)
+    assert success is True
+
+    review_html = tmp_path / "dispatched_emails" / "review_ord_cross_dop_test.html"
+    assert review_html.exists()
+    html_content = review_html.read_text(encoding="utf-8")
+    assert "$1,400 DOP" in html_content
+    assert "COP" in html_content
+    assert "$80,962 COP" in html_content
+
+
