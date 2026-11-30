@@ -369,7 +369,7 @@ class SqlOrderAdapter:
                     to_currency="COP"
                 )
                 d["total_price_cop"] = fx["amount_in_cop"]
-                d["amount_in_cents_cop"] = int(round(fx["amount_in_cop"] * 100))
+                d["amount_in_cents_cop"] = round(fx["amount_in_cop"] * 100)
                 d["exchange_rate"] = fx.get("rate_used", 1.0)
                 if isinstance(d.get("payment"), dict):
                     d["payment"]["total_price_cop"] = d["total_price_cop"]

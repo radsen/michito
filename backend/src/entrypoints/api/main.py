@@ -1096,7 +1096,7 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
         # Wompi gateway settlements are always processed strictly in COP
         wompi_integrity_secret = os.environ.get("WOMPI_INTEGRITY_SECRET", "").strip()
         integrity_signature = ""
-        wompi_amount_cents = int(round(amount_in_cents_cop))
+        wompi_amount_cents = round(amount_in_cents_cop)
         if wompi_integrity_secret and wompi_amount_cents > 0:
             raw_sig = f"{order['order_id']}{wompi_amount_cents}COP{wompi_integrity_secret}"
             integrity_signature = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
@@ -1187,7 +1187,7 @@ def get_prospecting_order(order_id: str):
 
     # Pre-compute cryptographic integrity signature so frontend never holds the secret
     # Wompi gateway settlements are always processed in COP
-    wompi_amount_cents = int(round(
+    wompi_amount_cents = round(
         order.get("amount_in_cents_cop")
         or (order.get("total_price_cop", 0) * 100)
         or (order.get("payment", {}).get("amount_in_cents_cop") if isinstance(order.get("payment"), dict) else 0)
@@ -1195,7 +1195,7 @@ def get_prospecting_order(order_id: str):
         or (order.get("payment", {}).get("amount_in_cents") if isinstance(order.get("payment"), dict) and order.get("payment", {}).get("currency") == "COP" else 0)
         or (order.get("amount_in_cents") if order.get("currency") == "COP" else 0)
         or 0
-    ))
+    )
     # Fallback TRM conversion if amount_in_cents_cop was not pre-calculated
     if wompi_amount_cents == 0 and isinstance(order.get("payment"), dict) and (order["payment"].get("amount_in_cents") or 0) > 0:
         try:
@@ -1207,7 +1207,7 @@ def get_prospecting_order(order_id: str):
                 from_currency=curr_c,
                 to_currency="COP"
             )
-            wompi_amount_cents = int(round(fx["amount_in_cop"] * 100))
+            wompi_amount_cents = round(fx["amount_in_cop"] * 100)
             order["amount_in_cents_cop"] = wompi_amount_cents
             order["total_price_cop"] = fx["amount_in_cop"]
             order["payment"]["amount_in_cents_cop"] = wompi_amount_cents
