@@ -554,7 +554,7 @@ Key tunable keys:
 * `relevance_max_rounds` (default `3`): Maximum closed-loop harvest + review backfill rounds.
 * `relevance_max_evaluated_multiplier` (default `6`) / `relevance_max_evaluated_absolute_cap` (default `1500`): Hard cost/latency guardrails per order.
 * `hitl_hold_zero_yield_orders` (default `true`): Places 0-lead orders into `pending_hitl_review` instead of sending an immediate failure email.
-* `hitl_high_contamination_pct` (default `60`): Triggers an operator review card when >=60% of evaluated candidates are rejected.
+* `hitl_high_rejection_rate_pct` (default `60`): Triggers an operator review card when >=60% of evaluated candidates are rejected.
 
 ---
 

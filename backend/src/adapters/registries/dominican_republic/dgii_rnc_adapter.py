@@ -118,8 +118,11 @@ class DgiiRncAdapter:
 
         # -------------------------------------------------------------
         # Offline Sandboxed Candidate Catalog for Tests & Offline Gates
+        # Strictly gated to automated test environments (zero mock data in Staging/Prod).
         # -------------------------------------------------------------
-        if len(qualified_leads) < limit:
+        is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
+        allow_fallbacks = is_test_env and os.getenv("ALLOW_STATUTORY_FALLBACK", "false").lower() in ("true", "1", "yes")
+        if allow_fallbacks and len(qualified_leads) < limit:
             offline_catalog = [
                 # Technology & Software (CIIU 6201, 6202, 5820)
                 {

@@ -140,8 +140,50 @@ def test_prewarm_cache_execution():
             cities=["Medellín"],
             limit_per_city=5,
             max_audit_workers=2,
+            offset=150,
         )
 
         assert res["country"] == "CO"
         assert res["total_discovered"] == 1
         assert res["total_persisted"] >= 1
+        assert res["cursor_offset"] == 150
+        _, call_kwargs = mock_harvester.fetch_candidates.call_args
+        assert call_kwargs["offset"] == 150
+
+
+def test_prewarm_cache_do_rotates_start_page_across_cities():
+    from scripts.prewarm_registry_cache import prewarm_cache
+
+    mock_harvester = MagicMock()
+    mock_harvester.fetch_candidates.return_value = []
+
+    with patch("scripts.prewarm_registry_cache.DgcpDrAdapter", return_value=mock_harvester):
+        res = prewarm_cache(
+            country="DO",
+            cities=["Santo Domingo", "Santiago de los Caballeros"],
+            limit_per_city=10,
+            max_audit_workers=2,
+            start_page=4,
+        )
+
+        assert res["country"] == "DO"
+        assert res["cursor_start_page"] == 4
+        assert mock_harvester.fetch_candidates.call_count == 2
+        pages = [call.kwargs["start_page"] for call in mock_harvester.fetch_candidates.call_args_list]
+        assert pages == [4, 5]
+
+
+def test_secondary_registry_adapters_never_leak_offline_catalog_without_fallback_flag(monkeypatch):
+    from src.adapters.registries.ecuador.supercias_ecuador_adapter import SuperciasEcuadorAdapter
+    from src.adapters.registries.dominican_republic.dgii_rnc_adapter import DgiiRncAdapter
+    from src.adapters.registries.colombia.supersociedades_soda_adapter import SupersociedadesSodaAdapter
+
+    monkeypatch.setenv("ALLOW_STATUTORY_FALLBACK", "false")
+
+    ec = SuperciasEcuadorAdapter(use_live_api=False)
+    do = DgiiRncAdapter(use_live_api=False)
+    co = SupersociedadesSodaAdapter(use_live_api=False)
+
+    assert ec.fetch_candidates(city="Quito", limit=10) == []
+    assert do.fetch_candidates(city="Santo Domingo", limit=10) == []
+    assert co.fetch_candidates(city="Medellín", limit=10) == []

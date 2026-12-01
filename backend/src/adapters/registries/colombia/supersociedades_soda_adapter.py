@@ -577,8 +577,11 @@ class SupersociedadesSodaAdapter(CountryRegistryProvider, FinancialStatementsPor
 
         # -------------------------------------------------------------
         # Offline Sandboxed Candidate Pool (when offline or sandbox test)
+        # Strictly gated to automated test environments (zero mock data in Staging/Prod).
         # -------------------------------------------------------------
-        if len(qualified_leads) < limit:
+        is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
+        allow_fallbacks = is_test_env and os.getenv("ALLOW_STATUTORY_FALLBACK", "false").lower() in ("true", "1", "yes")
+        if allow_fallbacks and len(qualified_leads) < limit:
             offline_catalog = [
                 # Software & Cloud Services (CIIU 6201, 6202, 5820)
                 {"nit": "811.025.732-1", "name": "Pragma S.A.S.", "city": "Medellín", "dept": "Antioquia", "ciiu": "6201", "sector": "Tecnología y Software", "email": "contacto@pragma.com.co", "rep": "Marcos Vélez Gómez"},

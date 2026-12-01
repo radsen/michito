@@ -15,6 +15,7 @@ import sys
 import os
 import argparse
 import time
+from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional
 
 # Ensure backend root is on sys.path
@@ -36,9 +37,14 @@ def prewarm_cache(
     sectors: Optional[List[str]] = None,
     limit_per_city: int = 50,
     max_audit_workers: int = 8,
+    offset: Optional[int] = None,
+    start_page: Optional[int] = None,
+    rotate_cursor: bool = True,
 ) -> Dict[str, Any]:
     """
     Idempotent pre-warming function that harvests and stores verified corporate profiles into Lakehouse.
+    Rotates pagination cursors daily (day-of-year) by default so nightly runs progressively expand
+    Lakehouse coverage instead of re-crawling page 1 forever.
     """
     c_code = country.strip().upper()
     loc_service = LocationTaxonomyService()
@@ -56,10 +62,30 @@ def prewarm_cache(
     else:
         target_cities = cities
 
+    # Compute daily rotating cursor (UTC day-of-year) unless explicitly overridden
+    day_slot = datetime.now(timezone.utc).timetuple().tm_yday - 1
+    if offset is not None:
+        effective_offset = max(0, int(offset))
+    elif rotate_cursor:
+        effective_offset = (day_slot % 20) * limit_per_city
+    else:
+        effective_offset = 0
+
+    if start_page is not None:
+        effective_start_page = max(1, int(start_page))
+    elif rotate_cursor:
+        effective_start_page = 1 + (day_slot % 15)
+    else:
+        effective_start_page = 1
+
     print("=" * 80)
     print(f"[PRE-WARM] REGISTRY CACHE PRE-WARMING ENGINE: {c_code}")
     print(f"Target Cities: {', '.join(target_cities)}")
     print(f"Quota per City: {limit_per_city}")
+    if c_code == "DO":
+        print(f"Pagination Cursor: start_page={effective_start_page} (rotate={rotate_cursor}, day_slot={day_slot})")
+    elif c_code == "CO":
+        print(f"Pagination Cursor: offset={effective_offset} (rotate={rotate_cursor}, day_slot={day_slot})")
     print("=" * 80)
 
     total_discovered = 0
@@ -74,17 +100,33 @@ def prewarm_cache(
     else:
         harvester = SecopHarvesterAdapter(timeout=15)
 
-    for city in target_cities:
+    for city_idx, city in enumerate(target_cities):
         city_start = time.time()
         print(f"\n[Harvester] Crawling statutory corporate registry for {city} ({c_code})...")
 
-        # 1. Harvest candidates
+        # 1. Harvest candidates with rotating cursor per registry
         try:
-            candidates = harvester.fetch_candidates(
-                city=city,
-                limit=limit_per_city,
-                sectors=sectors,
-            )
+            if c_code == "DO":
+                city_page = effective_start_page + city_idx
+                candidates = harvester.fetch_candidates(
+                    city=city,
+                    limit=limit_per_city,
+                    sectors=sectors,
+                    start_page=city_page,
+                )
+            elif c_code == "CO":
+                candidates = harvester.fetch_candidates(
+                    city=city,
+                    limit=limit_per_city,
+                    sectors=sectors,
+                    offset=effective_offset,
+                )
+            else:
+                candidates = harvester.fetch_candidates(
+                    city=city,
+                    limit=limit_per_city,
+                    sectors=sectors,
+                )
         except Exception as e_harv:
             print(f"   [Error] Harvester probe failed for {city}: {e_harv}")
             candidates = []
@@ -144,6 +186,8 @@ def prewarm_cache(
         "total_discovered": total_discovered,
         "total_persisted": total_persisted,
         "elapsed_seconds": round(total_time, 2),
+        "cursor_offset": effective_offset if c_code == "CO" else None,
+        "cursor_start_page": effective_start_page if c_code == "DO" else None,
     }
 
 
@@ -153,6 +197,9 @@ def main():
     parser.add_argument("--cities", default=None, help="Comma-separated city list (e.g. 'Medellín,Bogotá')")
     parser.add_argument("--sectors", default=None, help="Comma-separated sector list")
     parser.add_argument("--limit", type=int, default=50, help="Candidate limit per city")
+    parser.add_argument("--offset", type=int, default=None, help="Explicit SODA offset override (CO)")
+    parser.add_argument("--start-page", type=int, default=None, help="Explicit DGCP start page override (DO)")
+    parser.add_argument("--no-rotate", action="store_true", help="Disable daily cursor rotation")
     args = parser.parse_args()
 
     city_list = [c.strip() for c in args.cities.split(",")] if args.cities else None
@@ -163,6 +210,9 @@ def main():
         cities=city_list,
         sectors=sector_list,
         limit_per_city=args.limit,
+        offset=args.offset,
+        start_page=args.start_page,
+        rotate_cursor=not args.no_rotate,
     )
 
 

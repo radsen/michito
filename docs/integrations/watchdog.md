@@ -56,7 +56,7 @@ Only one aggregated card is dispatched per order when at least one quality anoma
 | :--- | :--- | :--- | :--- |
 | `zero_yield` | 0 qualified leads after bounded closed-loop backfill | `pending_hitl_review` (when `hitl_hold_zero_yield_orders=true`) | Inspect `relevance_audit` rejected samples, refine brief/rubric or expand territory, then resolve via `POST /api/v1/admin/hitl/{review_id}/resolve` and re-run if appropriate. |
 | `low_yield` | Delivered fewer than 50% of requested leads | Normal delivery (`review_ready`) | Verify whether niche supply is genuinely scarce or blocked by an overly strict rubric/exclusion rule. |
-| `high_contamination` | >=60% of evaluated candidates rejected (`hitl_high_contamination_pct`) | Normal delivery (`review_ready`) | Review `systemic_negative_terms` auto-learned by the reviewer to confirm registry noise is being pruned cleanly. |
+| `high_contamination` | >=60% of evaluated candidates rejected (`hitl_high_rejection_rate_pct`) | Normal delivery (`review_ready`) | Review `systemic_negative_terms` auto-learned by the reviewer to confirm registry noise is being pruned cleanly. |
 | `borderline_leads` | Kept leads with confidence in `70-84` range | Normal delivery (`review_ready`) | Spot-check borderline accounts and tune `relevance_min_confidence` via `PATCH /api/v1/admin/settings` if needed. |
 | `reviewer_fallback` | Gemini Flash exhausted retries and fell back to strict deterministic review | Normal or `pending_hitl_review` | Check Gemini API quota/latency in Cloud Logging and verify rejected/accepted sample quality. |
 

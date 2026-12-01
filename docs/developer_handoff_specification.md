@@ -406,7 +406,7 @@ Michito incorporates five major architectural pillars designed to eliminate sile
 - Pre-populates the Cloud SQL PostgreSQL Lakehouse mirror across top commercial hubs in 🇨🇴, 🇩🇴, and 🇪🇨 with live registry standing, website audit data, and verified MX hostnames, dropping daytime order execution times from 90s to under 5s.
 
 ### 9.7 Admin Observability, Runtime Tuning & HITL Endpoints (Active)
-- **Hot-Reloadable Runtime Settings (`GET/PATCH /api/v1/admin/settings`)**: PostgreSQL-backed `system_settings` table (60s TTL cache, `DB -> .env -> default`) allowing live tuning of `relevance_min_confidence`, `relevance_max_rounds`, `hitl_hold_zero_yield_orders`, and `hitl_high_contamination_pct` without container redeployment.
+- **Hot-Reloadable Runtime Settings (`GET/PATCH /api/v1/admin/settings`)**: PostgreSQL-backed `system_settings` table (60s TTL cache, `DB -> .env -> default`) allowing live tuning of `relevance_min_confidence`, `relevance_max_rounds`, `hitl_hold_zero_yield_orders`, and `hitl_high_rejection_rate_pct` without container redeployment.
 - **HITL Review Queue (`GET /api/v1/admin/hitl`, `POST /api/v1/admin/hitl/{review_id}/resolve`)**: Structured `hitl_review_items` persistence capturing `relevance_audit` stats, rejected/borderline samples, and operator resolutions.
 - **Web-Based Log Inspector (`/admin/logs`) & Yield Funnels (`/admin/dashboards`)**: Authenticated admin telemetry comparing statutory candidate yield, website crawling discovery, MX mailbox validity, and Lakehouse cache hit ratio (< 5s) vs. live scraping (30–55s).
 

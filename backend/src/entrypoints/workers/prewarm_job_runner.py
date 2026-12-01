@@ -15,7 +15,7 @@ import sys
 import argparse
 import logging
 import time
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 # Ensure backend root is on sys.path
 backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
@@ -47,6 +47,9 @@ def run_nightly_prewarm(
     countries: List[str],
     limit_per_city: int = 50,
     max_audit_workers: int = 8,
+    offset: Optional[int] = None,
+    start_page: Optional[int] = None,
+    rotate_cursor: bool = True,
 ) -> bool:
     """
     Executes sequential, rate-limited pre-warming across designated countries.
@@ -57,6 +60,7 @@ def run_nightly_prewarm(
     logger.info("STARTING NIGHTLY OFF-PEAK REGISTRY CACHE PRE-WARMING JOB")
     logger.info(f"Target Countries: {', '.join(countries)}")
     logger.info(f"Quota per City:   {limit_per_city}")
+    logger.info(f"Cursor Rotation:  {rotate_cursor} (offset={offset}, start_page={start_page})")
     logger.info("=" * 80)
 
     overall_results: Dict[str, Any] = {}
@@ -77,11 +81,15 @@ def run_nightly_prewarm(
                 cities=target_cities,
                 limit_per_city=limit_per_city,
                 max_audit_workers=max_audit_workers,
+                offset=offset,
+                start_page=start_page,
+                rotate_cursor=rotate_cursor,
             )
             overall_results[c_code_clean] = res
             logger.info(
                 f"Completed {c_code_clean}: {res.get('total_persisted', 0)} companies mirrored "
-                f"in {res.get('elapsed_seconds', 0)}s."
+                f"in {res.get('elapsed_seconds', 0)}s "
+                f"(offset={res.get('cursor_offset')}, start_page={res.get('cursor_start_page')})."
             )
         except Exception as e:
             logger.error(f"Fatal error pre-warming {c_code_clean}: {e}", exc_info=True)
@@ -101,8 +109,8 @@ def main():
     parser = argparse.ArgumentParser(description="Autonomous Cloud Run Job Registry Pre-Warmer.")
     parser.add_argument(
         "--countries",
-        default=os.getenv("PREWARM_COUNTRIES", "CO,DO,EC"),
-        help="Comma-separated country list (default: CO,DO,EC)",
+        default=os.getenv("PREWARM_COUNTRIES", "CO,DO"),
+        help="Comma-separated country list (default: CO,DO)",
     )
     parser.add_argument(
         "--limit-per-city",
@@ -116,6 +124,23 @@ def main():
         default=int(os.getenv("PREWARM_MAX_WORKERS", "8")),
         help="Parallel website audit concurrency (default: 8)",
     )
+    parser.add_argument(
+        "--offset",
+        type=int,
+        default=None,
+        help="Optional explicit SODA offset override for CO",
+    )
+    parser.add_argument(
+        "--start-page",
+        type=int,
+        default=None,
+        help="Optional explicit DGCP start page override for DO",
+    )
+    parser.add_argument(
+        "--no-rotate",
+        action="store_true",
+        help="Disable daily rotating cursor",
+    )
     args = parser.parse_args()
 
     import re
@@ -124,6 +149,9 @@ def main():
         countries=country_list,
         limit_per_city=args.limit_per_city,
         max_audit_workers=args.workers,
+        offset=args.offset,
+        start_page=args.start_page,
+        rotate_cursor=not args.no_rotate,
     )
     sys.exit(0 if ok else 1)
 
