@@ -64,7 +64,7 @@ class RelevanceReviewerService:
     Batched semantic relevance reviewer with full website + statutory evidence inspection.
     """
 
-    MODELS_LADDER = ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-flash-latest"]
+    MODELS_LADDER = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest"]
 
     def __init__(self, api_key: Optional[str] = None, timeout: float = 15.0):
         self.api_key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()

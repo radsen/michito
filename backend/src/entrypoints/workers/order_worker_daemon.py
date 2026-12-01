@@ -349,6 +349,24 @@ class OrderWorkerDaemon:
             elif req.get("geographic_scope"):
                 exec_kwargs["geographic_scope"] = req.get("geographic_scope")
 
+            if req.get("reviewer_rubric") and isinstance(req.get("reviewer_rubric"), dict):
+                exec_kwargs["reviewer_rubric"] = req["reviewer_rubric"]
+            elif (req.get("offer_description") or req.get("rfq_specifications")) and not (
+                "pytest" in sys.modules or os.environ.get("TESTING") == "1"
+            ):
+                try:
+                    from src.application.services.brief_parser_service import BriefParserService
+                    bp_prompt = req.get("offer_description") or req.get("rfq_specifications") or ""
+                    if bp_prompt:
+                        bp_parsed = BriefParserService(sql_adapter=self.order_repository).parse_brief(
+                            bp_prompt,
+                            explicit_directionality=req.get("directionality"),
+                        )
+                        if isinstance(bp_parsed.get("reviewer_rubric"), dict):
+                            exec_kwargs["reviewer_rubric"] = bp_parsed["reviewer_rubric"]
+                except Exception as rubric_err:
+                    logger.debug(f"[WorkerDaemon] Reviewer rubric enrichment skipped for `{order_id}`: {rubric_err}")
+
             job_result = self.use_case.execute(**exec_kwargs)
             elapsed = time.time() - t0
 

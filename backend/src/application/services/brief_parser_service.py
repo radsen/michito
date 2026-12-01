@@ -729,7 +729,7 @@ class BriefParserService:
             },
         }
 
-        models_to_try = ["gemini-3-flash-preview", "gemini-3.8-flash", "gemini-flash-latest"]
+        models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest"]
         last_error = None
         usage_data = {}
         chosen_model = None
