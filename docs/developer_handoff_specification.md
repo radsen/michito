@@ -321,7 +321,7 @@ Below is the verbatim script and UX sequence the Dev Team must implement in the 
 To verify the pipeline locally before deployment:
 
 ```bash
-# 1. Run Complete Automated Test Suite (321 tests across unit, integration, and e2e)
+# 1. Run Complete Automated Test Suite (373 tests across unit, integration, and e2e)
 PYTHONPATH=backend ALLOW_STATUTORY_FALLBACK=true TESTING=1 venv/bin/pytest backend/tests/unit backend/tests/integration backend/tests/e2e -q
 
 # 2. Build Web Client
@@ -405,16 +405,16 @@ Michito incorporates five major architectural pillars designed to eliminate sile
 - Containerized Cloud Run Job (`michito-cache-prewarmer`) triggered by Google Cloud Scheduler daily at **2:00 AM America/Bogota COT (`0 2 * * *`)**.
 - Pre-populates the Cloud SQL PostgreSQL Lakehouse mirror across top commercial hubs in 🇨🇴, 🇩🇴, and 🇪🇨 with live registry standing, website audit data, and verified MX hostnames, dropping daytime order execution times from 90s to under 5s.
 
-### 9.7 Admin Observability & Operational Dashboards (Horizon 4 & 5)
-- **Web-Based Log Inspector (`/admin/logs`)**: Authenticated admin view enabling sub-second filtering across Order IDs, severity tiers (`INFO` to `CRITICAL`), and components (`Harvester`, `WebsiteAuditor`, `MailboxVerifier`, `RateLimiter`, `WompiWebhook`).
-- **Telemetry & Yield Funnels (`/admin/dashboards`)**: Real-time visual metrics comparing statutory candidate yield, website crawling discovery, MX mailbox validity, and Lakehouse cache hit ratio (< 5s) vs. live scraping (30–90s).
-- **Dynamic Configuration Console (`/admin/settings`)**: Runtime management of token-bucket quotas, circuit breaker thresholds, concentric ring radii, and competitor suppression blacklists without container redeployment.
+### 9.7 Admin Observability, Runtime Tuning & HITL Endpoints (Active)
+- **Hot-Reloadable Runtime Settings (`GET/PATCH /api/v1/admin/settings`)**: PostgreSQL-backed `system_settings` table (60s TTL cache, `DB -> .env -> default`) allowing live tuning of `relevance_min_confidence`, `relevance_max_rounds`, `hitl_hold_zero_yield_orders`, and `hitl_high_contamination_pct` without container redeployment.
+- **HITL Review Queue (`GET /api/v1/admin/hitl`, `POST /api/v1/admin/hitl/{review_id}/resolve`)**: Structured `hitl_review_items` persistence capturing `relevance_audit` stats, rejected/borderline samples, and operator resolutions.
+- **Web-Based Log Inspector (`/admin/logs`) & Yield Funnels (`/admin/dashboards`)**: Authenticated admin telemetry comparing statutory candidate yield, website crawling discovery, MX mailbox validity, and Lakehouse cache hit ratio (< 5s) vs. live scraping (30–55s).
 
-### 9.8 Tiered Slack Alerting & Actionable HITL Architecture (Horizon 6)
-- Partitions outbound webhooks across 4 distinct Slack channels to prevent alarm fatigue:
-  1. `#michito-ops-critical` (P0 / Urgent): Circuit breaker trips, payment reconciliation failures, Cloud Run task crashes.
-  2. `#michito-hitl-reviews` (P1 / Actionable): Human-in-the-loop review queue for ambiguous enterprise briefs and manual guarantee claims with 1-click interactive action buttons (`[Approve]`, `[Expand Ring]`, `[Reject]`).
-  3. `#michito-orders-feed` (P2 / Commercial): Non-urgent stream of incoming orders, qualified previews, and successful deliveries.
+### 9.8 Tiered Slack Alerting & Actionable HITL Architecture (Active)
+- Partitions outbound webhooks across dedicated Slack channels to prevent alarm fatigue:
+  1. `#michito-alerts` (`ALERT_WEBHOOK_URL` — P0 / Urgent): Circuit breaker trips, payment reconciliation failures, Cloud Run task crashes.
+  2. `#michito-hitl-reviews` (`HITL_REVIEW_WEBHOOK_URL` — P1 / Exception-Only Actionable): Single aggregated card per order on `zero_yield`/`low_yield`, `high_contamination`, `borderline_leads`, or `reviewer_fallback`; falls back to `ALERT_WEBHOOK_URL` if unset. Zero-lead orders hold in `pending_hitl_review` with a reassuring executive buyer status card instead of an immediate failure notice.
+  3. `#michito-orders-feed` (`ORDERS_FEED_WEBHOOK_URL` — P2 / Commercial): Non-urgent stream of incoming orders, qualified previews, and successful deliveries.
   4. `#michito-prewarm-digest` (P3 / Maintenance): 2:00 AM off-peak cache pre-warming summary.
 
 

@@ -1,29 +1,29 @@
 # Michito Watchdog Alert Dispatcher Runbook
-*Document Version: 1.0 • Operations & Observability Protocol • November 2026*
+*Document Version: 2.0 • Operations, HITL Review & Observability Protocol • December 2026*
 
-This guide details how the Michito Watchdog system monitors pipeline events, alerts operations teams on critical errors, and announces business milestones in real time.
+This guide details how the Michito Watchdog system monitors pipeline events, alerts operations teams on critical errors, dispatches exception-only Human-In-The-Loop (HITL) lead quality review cards, and announces business milestones in real time.
 
 ---
 
 ## 1. Overview & Channels
 
-The Watchdog system (`WebhookAlertAdapter`) operates across two distinct Slack/Discord channels to separate high-priority operational emergencies from commercial business activity:
+The Watchdog system (`WebhookAlertAdapter`) operates across three distinct Slack/Discord channels to separate operational emergencies, actionable HITL quality reviews, and commercial business activity:
 
 ```text
-                                 [ Michito Engine ]
-                                          │
-            ┌─────────────────────────────┴─────────────────────────────┐
-            ▼                                                           ▼
-[ Operational Events & Failures ]                           [ Commercial Milestones ]
-  • Missing Deliverables on Paid Orders                       • New Order Placed
-  • Zero Qualified Leads / Registry Outages                   • Leads Ready & Awaiting Payment
-  • Dead-Lettered Queue Retries (DLQ)                         • Wompi Payment Confirmed
-  • Webhook Signature Tampering                               • 2x1 Replacement Lead Issued
-            │                                                           │
-            ▼                                                           ▼
-[ ALERT_WEBHOOK_URL ]                                       [ ORDERS_FEED_WEBHOOK_URL ]
-Channel: #michito-alerts                                    Channel: #michito-orders-feed
-Severity: CRITICAL / WARNING                                Severity: INFO / SUCCESS
+                                     [ Michito Engine ]
+                                              │
+          ┌───────────────────────────────────┼───────────────────────────────────┐
+          ▼                                   ▼                                   ▼
+[ Operational Emergencies ]       [ Exception-Only HITL Reviews ]       [ Commercial Milestones ]
+  • Missing Paid Deliverables       • Zero / Low Qualified Yield          • New Order Placed
+  • Dead-Lettered Retries (DLQ)     • High Contamination (>=60% rej.)     • Leads Ready & Quoted
+  • Webhook Signature Tampering     • Borderline Leads (70-84 conf.)      • Wompi Payment Confirmed
+  • Database Pool Exhaustion        • Relevance Reviewer Fallback         • 2x1 Replacement Issued
+          │                                   │                                   │
+          ▼                                   ▼                                   ▼
+[ ALERT_WEBHOOK_URL ]             [ HITL_REVIEW_WEBHOOK_URL ]           [ ORDERS_FEED_WEBHOOK_URL ]
+Channel: #michito-alerts          Channel: #michito-hitl-reviews        Channel: #michito-orders-feed
+Severity: CRITICAL / ERROR        Severity: P1 ACTIONABLE REVIEW        Severity: INFO / SUCCESS
 ```
 
 ---
@@ -48,11 +48,23 @@ Severity: CRITICAL / WARNING                                Severity: INFO / SUC
 | **Wompi Payment Confirmed** | `Wompi Payment Confirmed: Webhook verified! Order {order_id} paid. Deliverables unlocked for {name}.` | Instant payment notification; confirms revenue collection. |
 | **2x1 Lead Replacement Claimed** | `Replacement Lead Issued: Buyer claimed 1 hard bounce on {order_id}. 2 replacement leads generated and added to manifest.` | Customer service assurance. |
 
+### Channel: `#michito-hitl-reviews` (Exception-Only Human-In-The-Loop Quality Reviews)
+
+Only one aggregated card is dispatched per order when at least one quality anomaly occurs (clean high-confidence orders stay silent):
+
+| Trigger Code | Condition | Order State | Operator Action |
+| :--- | :--- | :--- | :--- |
+| `zero_yield` | 0 qualified leads after bounded closed-loop backfill | `pending_hitl_review` (when `hitl_hold_zero_yield_orders=true`) | Inspect `relevance_audit` rejected samples, refine brief/rubric or expand territory, then resolve via `POST /api/v1/admin/hitl/{review_id}/resolve` and re-run if appropriate. |
+| `low_yield` | Delivered fewer than 50% of requested leads | Normal delivery (`review_ready`) | Verify whether niche supply is genuinely scarce or blocked by an overly strict rubric/exclusion rule. |
+| `high_contamination` | >=60% of evaluated candidates rejected (`hitl_high_contamination_pct`) | Normal delivery (`review_ready`) | Review `systemic_negative_terms` auto-learned by the reviewer to confirm registry noise is being pruned cleanly. |
+| `borderline_leads` | Kept leads with confidence in `70-84` range | Normal delivery (`review_ready`) | Spot-check borderline accounts and tune `relevance_min_confidence` via `PATCH /api/v1/admin/settings` if needed. |
+| `reviewer_fallback` | Gemini Flash exhausted retries and fell back to strict deterministic review | Normal or `pending_hitl_review` | Check Gemini API quota/latency in Cloud Logging and verify rejected/accepted sample quality. |
+
 ---
 
 ## 3. Configuration & Secrets
 
-Watchdog webhooks are configured via environment variables or mounted from Google Secret Manager:
+Watchdog webhooks are configured via environment variables or mounted from Google Secret Manager (`deploy.sh` mounts `HITL_REVIEW_WEBHOOK_URL:latest` automatically when an enabled version exists):
 
 ```bash
 # Critical operational alerts
@@ -60,9 +72,12 @@ ALERT_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/XXXXX"
 
 # Commercial order feed
 ORDERS_FEED_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/YYYYY"
+
+# Exception-only HITL quality reviews
+HITL_REVIEW_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/ZZZZZ"
 ```
 
-If `ORDERS_FEED_WEBHOOK_URL` is omitted, commercial feed events automatically fall back to `ALERT_WEBHOOK_URL` so no events are lost.
+If `ORDERS_FEED_WEBHOOK_URL` or `HITL_REVIEW_WEBHOOK_URL` is omitted, events automatically fall back to `ALERT_WEBHOOK_URL` so no events are lost.
 
 ---
 

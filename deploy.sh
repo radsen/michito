@@ -112,6 +112,21 @@ fi
 # 1. Ensure project configuration is active
 $GCLOUD config set project "${PROJECT_ID}" --quiet
 
+# Build Secret Manager mount specification (conditionally include optional HITL_REVIEW_WEBHOOK_URL
+# only when the secret exists and has at least one ENABLED version, otherwise WebhookAlertAdapter
+# falls back cleanly to ALERT_WEBHOOK_URL).
+SECRETS_SPEC="DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY:latest,WOMPI_INTEGRITY_SECRET=WOMPI_INTEGRITY_SECRET:latest,WOMPI_EVENTS_SECRET=WOMPI_EVENTS_SECRET:latest,ALERT_WEBHOOK_URL=ALERT_WEBHOOK_URL:latest,ORDERS_FEED_WEBHOOK_URL=ORDERS_FEED_WEBHOOK_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,SECOP_APP_TOKEN=SECOP_APP_TOKEN:latest,DGCP_API_KEY=DGCP_API_KEY:latest"
+
+if [ "${TARGET}" != "--only-web" ] && [ "${TARGET}" != "--only-web-deploy" ]; then
+    HITL_SECRET_VERSION="$($GCLOUD secrets versions list HITL_REVIEW_WEBHOOK_URL --project="${PROJECT_ID}" --filter="state=ENABLED" --format="value(name)" --limit=1 2>/dev/null || true)"
+    if [ -n "${HITL_SECRET_VERSION}" ]; then
+        echo "--> Mounting optional Secret Manager key: HITL_REVIEW_WEBHOOK_URL:latest"
+        SECRETS_SPEC="${SECRETS_SPEC},HITL_REVIEW_WEBHOOK_URL=HITL_REVIEW_WEBHOOK_URL:latest"
+    else
+        echo "--> Note: HITL_REVIEW_WEBHOOK_URL has no enabled Secret Manager version in ${PROJECT_ID}; HITL review cards will fall back to ALERT_WEBHOOK_URL."
+    fi
+fi
+
 API_URL=""
 
 if [ "${TARGET}" != "--only-web" ] && [ "${TARGET}" != "--only-web-deploy" ]; then
@@ -146,7 +161,7 @@ EOF
         --memory=1Gi \
         --timeout=600s \
         --set-env-vars="ENVIRONMENT=${ENV},GCP_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GCS_BUCKET_NAME=${GCS_BUCKET},CLOUD_RUN_JOB_NAME=${JOB_NAME},ENABLE_PUBSUB_QUEUE=true,PUBSUB_TOPIC_ORDERS=${PUBSUB_TOPIC},PUBSUB_SUBSCRIPTION_WORKER=${PUBSUB_SUBSCRIPTION},SODA_USE_LIVE_API=true${EXTRA_ENV_VARS}" \
-        --set-secrets="DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY:latest,WOMPI_INTEGRITY_SECRET=WOMPI_INTEGRITY_SECRET:latest,WOMPI_EVENTS_SECRET=WOMPI_EVENTS_SECRET:latest,ALERT_WEBHOOK_URL=ALERT_WEBHOOK_URL:latest,ORDERS_FEED_WEBHOOK_URL=ORDERS_FEED_WEBHOOK_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,SECOP_APP_TOKEN=SECOP_APP_TOKEN:latest,DGCP_API_KEY=DGCP_API_KEY:latest" \
+        --set-secrets="${SECRETS_SPEC}" \
         --quiet
 
     API_URL="$($GCLOUD run services describe "${API_SERVICE_NAME}" --project="${PROJECT_ID}" --region="${REGION}" --format="value(status.url)")"
@@ -168,7 +183,7 @@ EOF
         --cpu=2 \
         --memory=2Gi \
         --set-env-vars="ENVIRONMENT=${ENV},GCP_PROJECT_ID=${PROJECT_ID},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},GCS_BUCKET_NAME=${GCS_BUCKET},CLOUD_RUN_JOB_NAME=${JOB_NAME},SODA_USE_LIVE_API=true${EXTRA_ENV_VARS}" \
-        --set-secrets="DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY:latest,WOMPI_INTEGRITY_SECRET=WOMPI_INTEGRITY_SECRET:latest,WOMPI_EVENTS_SECRET=WOMPI_EVENTS_SECRET:latest,ALERT_WEBHOOK_URL=ALERT_WEBHOOK_URL:latest,ORDERS_FEED_WEBHOOK_URL=ORDERS_FEED_WEBHOOK_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,SECOP_APP_TOKEN=SECOP_APP_TOKEN:latest,DGCP_API_KEY=DGCP_API_KEY:latest" \
+        --set-secrets="${SECRETS_SPEC}" \
         --quiet
 
     # 4. Configure Pub/Sub Push Subscription to route orders directly to Cloud Run

@@ -177,15 +177,24 @@ echo -n "[REDACTED_WOMPI_EVENTS_SECRET]" | \
 
 ### 7.3 Operational Webhooks & AI Services
 ```bash
-# Critical alert webhook (Slack / Discord / Telegram)
+# Critical alert webhook (Slack / Discord / Telegram -> #michito-alerts)
 echo -n "[REDACTED_ALERT_WEBHOOK_URL]" | \
   gcloud secrets create ALERT_WEBHOOK_URL --data-file=- --project=michito-staging
 
-# Commercial orders feed webhook
+# Commercial orders feed webhook (-> #michito-orders-feed)
 echo -n "[REDACTED_ORDERS_FEED_WEBHOOK_URL]" | \
   gcloud secrets create ORDERS_FEED_WEBHOOK_URL --data-file=- --project=michito-staging
 
-# Google Gemini API key for automated lead scoring and copy generation
+# Human-In-The-Loop (HITL) lead quality review webhook (-> #michito-hitl-reviews)
+# Optional: if omitted or no enabled version exists, WebhookAlertAdapter falls back to ALERT_WEBHOOK_URL.
+echo -n "[REDACTED_HITL_REVIEW_WEBHOOK_URL]" | \
+  gcloud secrets create HITL_REVIEW_WEBHOOK_URL --data-file=- --project=michito-staging
+
+# Or, if the secret already exists and you want to upload the value directly from .env.stg without echoing it:
+grep '^HITL_REVIEW_WEBHOOK_URL=' .env.stg | cut -d'=' -f2- | tr -d '\r\n"' | \
+  gcloud secrets versions add HITL_REVIEW_WEBHOOK_URL --data-file=- --project=michito-staging
+
+# Google Gemini API key for Search Specialist brief parsing & Relevance Reviewer
 echo -n "[REDACTED_GEMINI_API_KEY]" | \
   gcloud secrets create GEMINI_API_KEY --data-file=- --project=michito-staging
 ```
@@ -290,7 +299,7 @@ gcloud run deploy michito-api \
   --cpu=1 \
   --add-cloudsql-instances=michito-staging:us-central1:michito-pg-staging \
   --set-env-vars=ENVIRONMENT=staging,DEFAULT_COUNTRY=CO,DELIVERABLES_BUCKET=michito-staging-deliverables,PUBSUB_ORDER_TOPIC=michito-orders-staging \
-  --set-secrets=DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY:latest,WOMPI_INTEGRITY_SECRET=WOMPI_INTEGRITY_SECRET:latest,WOMPI_EVENTS_SECRET=WOMPI_EVENTS_SECRET:latest,ALERT_WEBHOOK_URL=ALERT_WEBHOOK_URL:latest,ORDERS_FEED_WEBHOOK_URL=ORDERS_FEED_WEBHOOK_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest \
+  --set-secrets=DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY:latest,WOMPI_INTEGRITY_SECRET=WOMPI_INTEGRITY_SECRET:latest,WOMPI_EVENTS_SECRET=WOMPI_EVENTS_SECRET:latest,ALERT_WEBHOOK_URL=ALERT_WEBHOOK_URL:latest,ORDERS_FEED_WEBHOOK_URL=ORDERS_FEED_WEBHOOK_URL:latest,HITL_REVIEW_WEBHOOK_URL=HITL_REVIEW_WEBHOOK_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,SECOP_APP_TOKEN=SECOP_APP_TOKEN:latest,DGCP_API_KEY=DGCP_API_KEY:latest \
   --project=michito-staging
 ```
 *Resulting Endpoint*: `https://michito-api-limgi3puaq-uc.a.run.app`
@@ -428,14 +437,14 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
 Run the full testing battery before any promotion to staging or production:
 
 ```bash
-# 1. Complete Automated Backend Test Battery (321 tests across unit, integration, and e2e)
+# 1. Complete Automated Backend Test Battery (373 tests across unit, integration, and e2e)
 PYTHONPATH=backend ALLOW_STATUTORY_FALLBACK=true TESTING=1 venv/bin/pytest backend/tests/unit backend/tests/integration backend/tests/e2e -q
 
-# 2. Web Frontend Playwright E2E Suite
+# 2. Web Frontend Production Build Check
 cd clients/web && npm run build
 ```
 
-All 321 backend tests must pass (100% green) before executing `./deploy.sh staging all` or `./deploy.sh prod all`.
+All 373 backend tests must pass (100% green) before executing `./deploy.sh staging all` or `./deploy.sh prod all`.
 
 ---
 
@@ -511,6 +520,181 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
   --limit=40 \
   --format="value(textPayload)"
 ```
+
+---
+
+## 18. Runtime Tuning & HITL Admin Operations (Zero-Redeploy)
+
+Relevance review thresholds and HITL hold behavior are backed by the `system_settings` PostgreSQL table (60-second TTL cache) and require `X-Admin-Api-Key: <ADMIN_API_KEY>`:
+
+```bash
+# Inspect active runtime settings (DB -> .env -> code default)
+curl -s "${API_URL}/api/v1/admin/settings" \
+  -H "X-Admin-Api-Key: ${ADMIN_API_KEY}"
+
+# Tune a threshold live without redeploying (e.g., toggle 0-lead HITL hold or min confidence)
+curl -s -X PATCH "${API_URL}/api/v1/admin/settings" \
+  -H "Content-Type: application/json" \
+  -H "X-Admin-Api-Key: ${ADMIN_API_KEY}" \
+  -d '{"key": "relevance_min_confidence", "value": "80"}'
+
+# List pending HITL review items
+curl -s "${API_URL}/api/v1/admin/hitl?status=pending" \
+  -H "X-Admin-Api-Key: ${ADMIN_API_KEY}"
+
+# Resolve a HITL review item
+curl -s -X POST "${API_URL}/api/v1/admin/hitl/<review_id>/resolve" \
+  -H "Content-Type: application/json" \
+  -H "X-Admin-Api-Key: ${ADMIN_API_KEY}" \
+  -d '{"resolution": "approved", "resolved_by": "ops@michito.co", "notes": "Verified and re-queued"}'
+```
+
+Key tunable keys:
+* `relevance_min_confidence` (default `80`): Minimum reviewer confidence to accept a lead.
+* `relevance_max_rounds` (default `3`): Maximum closed-loop harvest + review backfill rounds.
+* `relevance_max_evaluated_multiplier` (default `6`) / `relevance_max_evaluated_absolute_cap` (default `1500`): Hard cost/latency guardrails per order.
+* `hitl_hold_zero_yield_orders` (default `true`): Places 0-lead orders into `pending_hitl_review` instead of sending an immediate failure email.
+* `hitl_high_contamination_pct` (default `60`): Triggers an operator review card when >=60% of evaluated candidates are rejected.
+
+---
+
+## 19. Production Cutover Playbook (`michito-prod`)
+
+Execute this checklist once Tinkko signs off on Staging validation.
+
+### 19.1 Align `.env.prod` Identifiers
+Verify [.env.prod](../.env.prod) matches the resource names expected by `deploy.sh` and `scripts/setup_prewarm_scheduler.sh`:
+* `ENVIRONMENT=production`
+* `GCP_PROJECT_ID=michito-prod`
+* `GOOGLE_CLOUD_PROJECT=michito-prod`
+* `GCS_BUCKET_NAME=michito-prod-deliverables`
+* `PUBSUB_TOPIC_ORDERS=michito-orders-prod`
+* `PUBSUB_SUBSCRIPTION_WORKER=michito-worker-sub-prod`
+* `FRONTEND_URL=https://<your-prod-domain>` (never localhost or staging URL)
+* Fresh, production-only `ADMIN_API_KEY`, `STREAM_SECRET_KEY`, and production SMTP credentials.
+
+### 19.2 Provision Production GCP Project & Core Infrastructure
+```bash
+# 1. Create & link project
+gcloud projects create michito-prod --name="Michito Production"
+gcloud billing projects link michito-prod --billing-account=[REDACTED_BILLING_ACCOUNT_ID]
+gcloud config set project michito-prod
+
+# 2. Enable required APIs (including Cloud Scheduler for nightly pre-warming)
+gcloud services enable \
+  run.googleapis.com \
+  sqladmin.googleapis.com \
+  secretmanager.googleapis.com \
+  cloudbuild.googleapis.com \
+  artifactregistry.googleapis.com \
+  storage.googleapis.com \
+  pubsub.googleapis.com \
+  compute.googleapis.com \
+  cloudscheduler.googleapis.com \
+  --project=michito-prod
+
+# 3. Artifact Registry, GCS bucket, Pub/Sub topic
+gcloud artifacts repositories create michito-repo \
+  --repository-format=docker \
+  --location=us-central1 \
+  --description="Michito Production Docker Repository" \
+  --project=michito-prod
+
+gcloud storage buckets create gs://michito-prod-deliverables \
+  --location=us-central1 \
+  --uniform-bucket-level-access \
+  --project=michito-prod
+
+gcloud pubsub topics create michito-orders-prod --project=michito-prod
+
+# 4. Provision Cloud SQL PostgreSQL 16 (production tier with automated backups)
+gcloud sql instances create michito-pg-prod \
+  --database-version=POSTGRES_16 \
+  --tier=db-g1-small \
+  --edition=ENTERPRISE \
+  --region=us-central1 \
+  --storage-type=SSD \
+  --storage-size=20GB \
+  --storage-auto-increase \
+  --backup-start-time=07:00 \
+  --project=michito-prod
+
+gcloud sql databases create michito --instance=michito-pg-prod --project=michito-prod
+
+# Create DB user securely via ephemeral JSON flags file (then delete the file)
+cat <<EOF > /tmp/sql_prod_user_flags.json
+{
+  "password": "[REDACTED_PROD_POSTGRES_PASSWORD]"
+}
+EOF
+gcloud sql users create michito_app \
+  --instance=michito-pg-prod \
+  --flags-file=/tmp/sql_prod_user_flags.json \
+  --project=michito-prod
+rm -f /tmp/sql_prod_user_flags.json
+```
+
+### 19.3 Provision Production Secret Manager Keys (10 Secrets)
+Use **LIVE** Wompi production keys (`pub_prod_*`, `prod_integrity_*`, `prod_events_*`), **never** sandbox keys:
+```bash
+# 1. Database URL (psycopg/Cloud SQL unix socket)
+printf '%s' "postgresql+psycopg://michito_app:[REDACTED_PROD_POSTGRES_PASSWORD]@/michito?host=/cloudsql/michito-prod:us-central1:michito-pg-prod" | \
+  gcloud secrets create DATABASE_URL --data-file=- --project=michito-prod
+
+# 2-4. Live Wompi Colombia 🇨🇴 Payment Keys
+printf '%s' "[REDACTED_WOMPI_PROD_PUBLIC_KEY]" | gcloud secrets create WOMPI_PUBLIC_KEY --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_WOMPI_PROD_INTEGRITY_SECRET]" | gcloud secrets create WOMPI_INTEGRITY_SECRET --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_WOMPI_PROD_EVENTS_SECRET]" | gcloud secrets create WOMPI_EVENTS_SECRET --data-file=- --project=michito-prod
+
+# 5-7. Slack Operational, Commercial & HITL Review Webhooks
+printf '%s' "[REDACTED_PROD_ALERT_WEBHOOK_URL]" | gcloud secrets create ALERT_WEBHOOK_URL --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_PROD_ORDERS_FEED_WEBHOOK_URL]" | gcloud secrets create ORDERS_FEED_WEBHOOK_URL --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_PROD_HITL_REVIEW_WEBHOOK_URL]" | gcloud secrets create HITL_REVIEW_WEBHOOK_URL --data-file=- --project=michito-prod
+
+# 8-10. Gemini Flash AI & Government Registry API Tokens (🇨🇴 SECOP + 🇩🇴 DGCP)
+printf '%s' "[REDACTED_GEMINI_API_KEY]" | gcloud secrets create GEMINI_API_KEY --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_SECOP_APP_TOKEN]" | gcloud secrets create SECOP_APP_TOKEN --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_DGCP_API_KEY]" | gcloud secrets create DGCP_API_KEY --data-file=- --project=michito-prod
+```
+
+### 19.4 Production IAM Bindings
+```bash
+PROJECT_NUMBER=$(gcloud projects describe michito-prod --format='value(projectNumber)')
+
+for ROLE in \
+  roles/secretmanager.secretAccessor \
+  roles/cloudsql.client \
+  roles/storage.objectAdmin \
+  roles/pubsub.publisher \
+  roles/pubsub.subscriber; do
+  gcloud projects add-iam-policy-binding michito-prod \
+    --member="serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" \
+    --role="${ROLE}"
+done
+
+gcloud projects add-iam-policy-binding michito-prod \
+  --member="serviceAccount:${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com" \
+  --role="roles/artifactregistry.writer"
+```
+
+### 19.5 Deploy Production Services & Pre-Warm Lakehouse
+```bash
+# 1. Merge verified dev -> main (or deploy from verified release commit)
+# 2. Deploy API, Batch Worker Job, Pub/Sub Push Subscription, and Web SPA
+./deploy.sh prod
+
+# 3. Deploy Nightly 2:00 AM Lakehouse Pre-Warmer & Cloud Scheduler (🇨🇴, 🇩🇴, 🇪🇨)
+./scripts/setup_prewarm_scheduler.sh prod
+
+# 4. Run initial Lakehouse pre-warming before opening traffic
+gcloud run jobs execute michito-cache-prewarmer --project=michito-prod --region=us-central1
+```
+
+### 19.6 Post-Deploy Production Cutover Verification
+1. **Wompi Live Webhook**: Register `https://<PROD_API_URL>/api/v1/webhooks/wompi` in the **Production** Wompi Merchant Dashboard and confirm the `WOMPI_EVENTS_SECRET` matches.
+2. **Health & DB Schema Check**: Confirm `GET /docs` returns `200`, `GET /api/v1/taxonomy/roles?limit=2` returns roles, and `GET /api/v1/admin/settings` returns runtime defaults.
+3. **End-to-End Smoke Order**: Place 1 real small order in Colombia 🇨🇴 and 1 in Dominican Republic 🇩🇴, confirm dual-currency COP quote + Wompi checkout signature loads cleanly, and confirm Slack notifications reach `#michito-orders-feed` and `#michito-hitl-reviews`.
+
 
 
 
