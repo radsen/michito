@@ -1209,30 +1209,42 @@ class GenerateProspectsUseCase:
                             if len(raw_candidates) >= t_quota:
                                 break
                 else:
+                    dgcp_probed_round_1 = False
+                    harvest_budget_sec = 45.0
+                    ring_target_candidates = max(t_quota * 4, 30)
                     for r_idx, r_cities in allowed_rings:
+                        if (time.time() - t_harv_start) >= harvest_budget_sec:
+                            print(f"   [Harvester] Harvest time budget ({harvest_budget_sec:.0f}s) reached with {len(raw_candidates)} candidates. Proceeding to verification...")
+                            break
                         ring_tag = f"ring_{r_idx}"
                         rings_scanned.append(ring_tag)
                         print(f"   [Harvester] Evaluating Concentric {ring_tag.upper()} ({', '.join(r_cities)}) for {c_country_name}...")
 
                         for c_ring in r_cities:
+                            if (time.time() - t_harv_start) >= harvest_budget_sec:
+                                break
                             city_kwargs = dict(harvester_kwargs)
                             city_kwargs["city"] = c_ring
 
                             # A. Statutory Harvester (SECOP II, DGCP, SERCOP)
-                            try:
-                                live_candidates = harvester.fetch_candidates(**city_kwargs)
-                                for lc in live_candidates:
-                                    cand_id = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
-                                    if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
-                                        cand_city = lc.get("city") or c_ring
-                                        r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
-                                        lc.setdefault("concentric_ring", f"ring_{r_m}")
-                                        lc.setdefault("fulfillment_match_type", badge)
-                                        if not lc.get("city"):
-                                            lc["city"] = cand_city
-                                        raw_candidates.append(lc)
-                            except Exception as live_err:
-                                print(f"[GenerateProspects] Live harvester probe for {c_ring} encountered: {live_err}")
+                            # Note: DGCP (DO) /contratos is a national feed — query once per round to avoid 13x redundant calls
+                            if not (c_code == "DO" and dgcp_probed_round_1):
+                                try:
+                                    live_candidates = harvester.fetch_candidates(**city_kwargs)
+                                    if c_code == "DO":
+                                        dgcp_probed_round_1 = True
+                                    for lc in live_candidates:
+                                        cand_id = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
+                                        if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
+                                            cand_city = lc.get("city") or c_ring
+                                            r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                            lc.setdefault("concentric_ring", f"ring_{r_m}")
+                                            lc.setdefault("fulfillment_match_type", badge)
+                                            if not lc.get("city"):
+                                                lc["city"] = cand_city
+                                            raw_candidates.append(lc)
+                                except Exception as live_err:
+                                    print(f"[GenerateProspects] Live harvester probe for {c_ring} encountered: {live_err}")
 
                             # B. Commercial Harvester: SuperSociedades in Colombia 🇨🇴
                             if c_code == "CO":
@@ -1285,9 +1297,9 @@ class GenerateProspectsUseCase:
                                 except Exception as sc_err:
                                     print(f"[GenerateProspects] SuperCias harvest probe for {c_ring} encountered: {sc_err}")
 
-                            if len(raw_candidates) >= t_quota * raw_multiplier:
+                            if len(raw_candidates) >= ring_target_candidates:
                                 break
-                        if len(raw_candidates) >= t_quota * raw_multiplier:
+                        if len(raw_candidates) >= ring_target_candidates:
                             break
 
             # Asymmetric Ingestion: Persist 100% of discovered raw candidates to the Lakehouse
@@ -2062,13 +2074,21 @@ class GenerateProspectsUseCase:
                                 lc.setdefault("city", target_city)
                                 next_round_items.append(lc)
                     else:
+                        dgcp_probed_backfill = False
+                        backfill_budget_sec = 25.0
                         for r_idx, r_cities in allowed_rings:
+                            if (c_code == "DO" and dgcp_probed_backfill) or (time.time() - t_backfill_start) >= backfill_budget_sec:
+                                break
                             for c_ring in r_cities:
+                                if (c_code == "DO" and dgcp_probed_backfill) or (time.time() - t_backfill_start) >= backfill_budget_sec:
+                                    break
                                 city_kw = dict(harvester_kwargs)
                                 city_kw["city"] = c_ring
                                 extra = self._invoke_harvester_paginated(
                                     harvester, city_kw, c_code, round_num, seen_territory_tax_ids, learned_negatives
                                 )
+                                if c_code == "DO":
+                                    dgcp_probed_backfill = True
                                 for lc in (extra or []):
                                     cid = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
                                     norm_c = re.sub(r"\D", "", str(cid or "")) or str(cid or "").strip()

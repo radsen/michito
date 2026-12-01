@@ -213,7 +213,8 @@ class SemanticClassificationService:
                         parsed_classifications[c_id] = (code, title, conf)
                 break
             except Exception as e:
-                logger.warning(f"Batch Gemini classification failed on model {model_name}: {e}")
+                safe_err = re.sub(r"key=[^&\s'\"]+", "key=[REDACTED]", str(e))
+                logger.warning(f"Batch Gemini classification failed on model {model_name}: {safe_err}")
                 continue
 
         # Financial Observability Metrics

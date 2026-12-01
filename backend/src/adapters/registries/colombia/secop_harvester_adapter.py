@@ -8,6 +8,7 @@ on datos.gov.co (SECOP II Proveedores Registrados - Resource ID: qmzu-gj57).
 import os
 import json
 import re
+import time
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -530,17 +531,19 @@ class SecopHarvesterAdapter:
         # -------------------------------------------------------------
         # SODA LADDER TIER 1: Primary Query & Multi-Token Domain Expansion with Offset Ladder
         # -------------------------------------------------------------
-        query_candidates = valid_kw[:6] if valid_kw else [None]
+        t_call_start = time.time()
+        call_deadline_sec = 20.0
+        query_candidates = valid_kw[:4] if valid_kw else [None]
         for kw in query_candidates:
-            if len(qualified_leads) >= limit:
+            if len(qualified_leads) >= limit or (time.time() - t_call_start) >= call_deadline_sec:
                 break
-            offset = 0
-            while len(qualified_leads) < limit and offset <= 400:
+            page_offset = max(0, offset)
+            while len(qualified_leads) < limit and page_offset <= max(0, offset) + 200 and (time.time() - t_call_start) < call_deadline_sec:
                 tier1_params = dict(params)
                 if kw:
                     tier1_params["$q"] = kw
-                if offset > 0:
-                    tier1_params["$offset"] = str(offset)
+                if page_offset > 0:
+                    tier1_params["$offset"] = str(page_offset)
                 tier1_params["$limit"] = str(min(limit - len(qualified_leads) + 50, 200))
                 raw_data = self._execute_soda_request(tier1_params)
                 if not raw_data:
@@ -553,14 +556,14 @@ class SecopHarvesterAdapter:
                         new_added += 1
                         if len(qualified_leads) >= limit:
                             break
-                if new_added == 0 or len(raw_data) < 20 or offset >= 200:
+                if new_added == 0 or len(raw_data) < 20 or page_offset >= max(0, offset) + 200:
                     break
-                offset += len(raw_data)
+                page_offset += len(raw_data)
 
         # -------------------------------------------------------------
         # SODA LADDER TIER 2: Parent 2-Digit ISIC Division Broadening
         # -------------------------------------------------------------
-        if len(qualified_leads) < limit and (ciiu_codes or sectors):
+        if len(qualified_leads) < limit and (ciiu_codes or sectors) and (time.time() - t_call_start) < call_deadline_sec:
             ladder_keywords: List[str] = []
             if ciiu_codes:
                 try:
@@ -571,12 +574,12 @@ class SecopHarvesterAdapter:
                     for c_code in ciiu_codes:
                         entry = GLOBAL_ISIC_INDEX.get_by_code(c_code)
                         if entry and entry.keywords:
-                            ladder_keywords.extend(entry.keywords[:3])
+                            ladder_keywords.extend(entry.keywords[:2])
                 except Exception:
                     pass
 
-            for l_kw in ladder_keywords:
-                if len(qualified_leads) >= limit:
+            for l_kw in ladder_keywords[:4]:
+                if len(qualified_leads) >= limit or (time.time() - t_call_start) >= call_deadline_sec:
                     break
                 ladder_params = dict(params)
                 ladder_params["$q"] = l_kw
@@ -589,9 +592,9 @@ class SecopHarvesterAdapter:
                             break
 
         # -------------------------------------------------------------
-        # SODA LADDER TIER 3: Metro Cluster & Departmental Expansion
+        # SODA LADDER TIER 3: Metro Cluster & Departmental Expansion (Bounded)
         # -------------------------------------------------------------
-        if len(qualified_leads) < limit and "municipio" in params:
+        if len(qualified_leads) < limit and "municipio" in params and (time.time() - t_call_start) < call_deadline_sec:
             m_key = city.strip().lower()
             cluster_cities: List[str] = []
             dept_name: Optional[str] = None
@@ -602,23 +605,23 @@ class SecopHarvesterAdapter:
                 if hier:
                     dept_name = hier.region_name
                     if hier.concentric_rings:
-                        for ring_key in sorted(hier.concentric_rings.keys()):
-                            for c_item in hier.concentric_rings[ring_key]:
-                                if c_item and c_item.lower() != m_key and c_item not in cluster_cities:
-                                    cluster_cities.append(c_item)
+                        # Restrict inner adapter expansion to immediate metro ring (ring_1); outer rings are managed by Use Case
+                        for c_item in hier.concentric_rings.get("ring_1", [])[:5]:
+                            if c_item and c_item.lower() != m_key and c_item not in cluster_cities:
+                                cluster_cities.append(c_item)
             except Exception:
                 pass
 
             if m_key in self.METRO_CLUSTERS:
                 cluster_info = self.METRO_CLUSTERS[m_key]
                 if not cluster_cities:
-                    cluster_cities = cluster_info.get("cluster_cities", [])
+                    cluster_cities = cluster_info.get("cluster_cities", [])[:5]
                 if not dept_name:
                     dept_name = cluster_info.get("dept")
 
-            # First try specific cluster municipalities in concentric order (all cluster cities)
-            for c_city in cluster_cities:
-                if len(qualified_leads) >= limit:
+            # First try immediate metro municipalities (bounded by deadline)
+            for c_city in cluster_cities[:5]:
+                if len(qualified_leads) >= limit or (time.time() - t_call_start) >= call_deadline_sec:
                     break
                 if c_city.lower() == m_key:
                     continue
@@ -633,7 +636,7 @@ class SecopHarvesterAdapter:
                             break
 
             # If still under limit and department known, broaden to the entire Department
-            if len(qualified_leads) < limit and dept_name:
+            if len(qualified_leads) < limit and dept_name and (time.time() - t_call_start) < call_deadline_sec:
                 cluster_params = dict(params)
                 cluster_params.pop("municipio", None)
                 cluster_params["departamento"] = dept_name

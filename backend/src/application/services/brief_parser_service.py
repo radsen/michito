@@ -68,6 +68,7 @@ QUERY_STOP_WORDS = {
     "vendan", "venden", "vende", "vender", "vendo", "compren", "compran", "compra", "comprar",
     "ofrezcan", "ofrecen", "ofrece", "hagan", "hacen", "tengan", "tienen", "necesiten",
     "buscan", "puedan", "presten", "suministren", "distribuyan", "comercialicen",
+    "fabriquen", "fabrican", "fabrica", "fabricar", "produzcan", "producen", "producir",
     # Generic filler words and polysemic unigrams (purge solitary occurrences to avoid polluting domain query)
     "espacio", "espacios", "servicio", "servicios", "sector", "sectores", "alta", "buena",
     "basico", "básico", "basica", "básica", "tier", "nivel", "equipo", "equipos",
@@ -746,7 +747,7 @@ class BriefParserService:
                 result = json.loads(text_response)
                 break
             except Exception as e:
-                last_error = e
+                last_error = re.sub(r"key=[^&\s'\"]+", "key=[REDACTED]", str(e))
                 continue
         else:
             raise RuntimeError(f"All Gemini Flash models failed. Last error: {last_error}")

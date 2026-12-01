@@ -326,7 +326,8 @@ class RelevanceReviewerService:
                             calls_made,
                         )
             except Exception as e:
-                logger.warning(f"[RelevanceReviewer] Model {model_name} failed: {e}")
+                safe_err = re.sub(r"key=[^&\s'\"]+", "key=[REDACTED]", str(e))
+                logger.warning(f"[RelevanceReviewer] Model {model_name} failed: {safe_err}")
                 continue
 
         return None, [], {"prompt_tokens": 0, "candidates_tokens": 0}, calls_made
