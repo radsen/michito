@@ -1267,6 +1267,11 @@ async def stream_order_progress(order_id: str, token: str = Query(None)):
                 step_idx = 3
                 pct = 90
                 msg = "Lote verificado y calificado. Cotización exacta y muestra listas para revisión."
+            elif status == "pending_hitl_review":
+                step = "pending_hitl_review"
+                step_idx = 3
+                pct = 90
+                msg = "Tu requerimiento es altamente específico. Nuestro equipo de analistas está ejecutando una auditoría ampliada y te notificará por correo."
             elif status in ("paid", "completed", "fulfilled"):
                 step = "completed"
                 step_idx = 4
@@ -1313,7 +1318,7 @@ async def stream_order_progress(order_id: str, token: str = Query(None)):
             is_terminal = False
             if status in ("failed", "error"):
                 is_terminal = True
-            elif status in ("ready_for_review", "awaiting_payment"):
+            elif status in ("ready_for_review", "awaiting_payment", "pending_hitl_review"):
                 is_terminal = True
             elif status in ("paid", "completed", "fulfilled"):
                 has_files = bool(
@@ -2102,5 +2107,109 @@ async def handle_slack_command(request: Request, background_tasks: BackgroundTas
             f"El worker daemon ha bloqueado la orden y está regenerando la prospección comercial."
         ),
     }
+
+
+# ==============================================================================
+# OPERATOR ADMIN API: HOT-RELOADABLE SETTINGS & HITL REVIEW QUEUE
+# ==============================================================================
+
+def _verify_admin_api_key(request: Request) -> None:
+    """Enforces ADMIN_API_KEY protection on operator configuration and HITL endpoints."""
+    admin_key = os.environ.get("ADMIN_API_KEY", "").strip()
+    env = (os.environ.get("ENVIRONMENT") or "local").strip().lower()
+    provided_key = (
+        request.headers.get("X-Admin-Api-Key")
+        or request.headers.get("x-admin-api-key")
+        or request.query_params.get("admin_key")
+        or ""
+    ).strip()
+
+    if admin_key:
+        if not provided_key or not hmac.compare_digest(provided_key, admin_key):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Api-Key")
+    elif env not in ("local", "dev", "test"):
+        raise HTTPException(status_code=403, detail="ADMIN_API_KEY is not configured on the server.")
+
+
+@app.get("/api/v1/admin/settings")
+def get_admin_runtime_settings(request: Request):
+    """Returns all hot-reloadable runtime guardrails and HITL settings."""
+    _verify_admin_api_key(request)
+    from src.application.services.runtime_settings_service import RuntimeSettingsService
+    svc = RuntimeSettingsService.get_instance(sql_adapter=sql_adapter)
+    svc.bind_adapter(sql_adapter)
+    return {
+        "status": "success",
+        "settings": svc.get_all(),
+    }
+
+
+@app.patch("/api/v1/admin/settings")
+def update_admin_runtime_settings(request: Request, payload: Dict[str, Any]):
+    """Updates one or more runtime settings in PostgreSQL (instant hot-reload, zero redeploy)."""
+    _verify_admin_api_key(request)
+    from src.application.services.runtime_settings_service import RuntimeSettingsService
+    svc = RuntimeSettingsService.get_instance(sql_adapter=sql_adapter)
+    svc.bind_adapter(sql_adapter)
+
+    updates = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+    updated_by = str(payload.get("updated_by") or "admin").strip()
+    updated_entries: Dict[str, Any] = {}
+    for k, v in updates.items():
+        if k in ("updated_by", "settings"):
+            continue
+        try:
+            updated_entries[k] = svc.update(k, v, updated_by=updated_by)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+    return {
+        "status": "success",
+        "updated": updated_entries,
+        "settings": svc.get_all(),
+    }
+
+
+@app.get("/api/v1/admin/hitl")
+def list_admin_hitl_reviews(request: Request, status: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=200)):
+    """Lists exception-only Human-In-The-Loop review items (open, resolved, or dismissed)."""
+    _verify_admin_api_key(request)
+    items = sql_adapter.list_hitl_review_items(status=status, limit=limit)
+    return {
+        "status": "success",
+        "count": len(items),
+        "items": items,
+    }
+
+
+@app.post("/api/v1/admin/hitl/{review_id}/resolve")
+def resolve_admin_hitl_review(review_id: str, request: Request, payload: Dict[str, Any]):
+    """
+    Resolves a HITL review item and feeds expert decisions permanently into the system:
+      - action='approve_exclusions': promotes negative terms into TaxonomyExclusionRuleModel
+      - action='override_company_ciiu': updates CompanyModel verified CIIU & business_summary
+      - action='dismiss': marks TAM exhaustion / false alarm closed
+    """
+    _verify_admin_api_key(request)
+    action = str(payload.get("action") or "dismiss").strip().lower()
+    if action not in ("approve_exclusions", "override_company_ciiu", "dismiss"):
+        raise HTTPException(status_code=400, detail=f"Unsupported HITL resolution action: {action}")
+
+    resolved = sql_adapter.resolve_hitl_review_item(
+        review_id=review_id,
+        action=action,
+        notes=str(payload.get("notes") or ""),
+        resolved_by=str(payload.get("resolved_by") or "admin"),
+        approved_exclusions=payload.get("approved_exclusions"),
+        company_override=payload.get("company_override"),
+    )
+    if not resolved:
+        raise HTTPException(status_code=404, detail=f"HITL review item '{review_id}' not found")
+
+    return {
+        "status": "success",
+        "item": resolved,
+    }
+
 
 

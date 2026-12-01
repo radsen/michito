@@ -125,8 +125,13 @@ export const LiveStatusTracker: React.FC<LiveStatusTrackerProps> = ({ onAdjustPa
     }
   );
 
+  const isPendingHitlReview =
+    orderStatus === "pending_hitl_review" ||
+    (orderData as any)?.status === "pending_hitl_review";
+
   const isTerminalSuccess =
     isTerminalReduxState ||
+    isPendingHitlReview ||
     (orderData as any)?.status === "awaiting_payment" ||
     (orderData as any)?.status === "ready_for_review" ||
     (orderData as any)?.status === "paid" ||
@@ -457,6 +462,8 @@ export const LiveStatusTracker: React.FC<LiveStatusTrackerProps> = ({ onAdjustPa
           <div className="tracker-spinner">
             {isFailed ? (
               <AlertCircle className="w-6 h-6 text-rose-400" />
+            ) : isPendingHitlReview ? (
+              <ShieldCheck className="w-6 h-6 text-sky-400" />
             ) : !isAwaitingPayment && !isPaid ? (
               <Loader2 className="w-6 h-6 text-sky-400 animate-spin" />
             ) : (
@@ -469,6 +476,8 @@ export const LiveStatusTracker: React.FC<LiveStatusTrackerProps> = ({ onAdjustPa
                 ? dict.tracker.completedTitle
                 : isFailed
                 ? dict.tracker.failedTitle
+                : isPendingHitlReview
+                ? ((dict.tracker as any).hitlReviewTitle || "Verificación Especializada en Curso")
                 : isAwaitingPayment
                 ? dict.tracker.readyToUnlockTitle
                 : dict.tracker.processingTitle}
@@ -692,6 +701,41 @@ export const LiveStatusTracker: React.FC<LiveStatusTrackerProps> = ({ onAdjustPa
           );
         })}
       </div>
+
+      {/* Graceful Specialist Verification Hold (HITL 0-yield safety net) */}
+      {isPendingHitlReview && (
+        <div
+          className="order-failed-card"
+          data-testid="order-hitl-review-card"
+          style={{
+            borderColor: "rgba(56, 189, 248, 0.45)",
+            background: "rgba(15, 23, 42, 0.85)",
+          }}
+        >
+          <div className="order-failed-layout">
+            <ShieldCheck className="w-5 h-5 text-sky-400 shrink-0" />
+            <div className="order-failed-content">
+              <h4 className="order-failed-title" style={{ color: "#e0f2fe" }}>
+                {(dict.tracker as any).hitlReviewCardTitle || "Auditoría Especializada de Registros en Curso"}
+              </h4>
+              <p className="order-failed-desc" style={{ color: "#cbd5e1" }}>
+                {(dict.tracker as any).hitlReviewCardDesc ||
+                  "Tu requerimiento es altamente específico. Nuestro equipo de analistas está realizando una verificación ampliada sobre registros oficiales para garantizar precisión. No se ha realizado ningún cobro y te notificaremos por correo en cuanto esté lista."}
+              </p>
+              <div className="order-failed-actions">
+                <button
+                  onClick={handleNewOrder}
+                  className="order-failed-btn"
+                  type="button"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>{(dict.tracker as any).hitlReviewBroadenBtn || "Ampliar criterios / Nueva búsqueda"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Failed / Incomplete State Alert */}
       {isFailed && (

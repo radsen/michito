@@ -85,9 +85,13 @@ class OrderWorkerDaemon:
                     ledger=rep_ledger,
                     verify_mx_fn=lambda *args, **kwargs: (True, "mail.example.com"),
                     web_auditor=mock_auditor,
+                    order_repository=self.order_repository,
                 )
             else:
-                self.use_case = GenerateProspectsUseCase(ledger=rep_ledger)
+                self.use_case = GenerateProspectsUseCase(
+                    ledger=rep_ledger,
+                    order_repository=self.order_repository,
+                )
 
         if storage_adapter:
             self.storage_adapter = storage_adapter
@@ -348,18 +352,109 @@ class OrderWorkerDaemon:
             job_result = self.use_case.execute(**exec_kwargs)
             elapsed = time.time() - t0
 
-            # Batched Smart LLM Gate (Intent Verification)
-            raw_leads = job_result.get("leads", [])
-            query_text = req.get("offer_description") or campaign_id or " ".join(exec_kwargs.get("keywords_include", []))
-            filtered_leads, gate_stats = self._run_smart_llm_gate(raw_leads, query_text, sector_id=req.get("sector"))
-            if gate_stats.get("discarded", 0) > 0:
-                job_result["leads"] = filtered_leads
-                job_result["total_qualified"] = len(filtered_leads)
+            # Closed-loop Relevance Review now executes INSIDE GenerateProspectsUseCase
+            # strictly BEFORE ranking, CSV/XLSX/PDF export, teaser masking, and ledger writes.
+            relevance_audit = job_result.get("relevance_audit") or (job_result.get("metrics") or {}).get("relevance_audit") or {}
+            gate_stats = {
+                "calls": int(relevance_audit.get("llm_calls", 0)),
+                "cost_cop": float(relevance_audit.get("llm_cost_cop", 0.0)),
+                "discarded": int(relevance_audit.get("total_rejected", 0)),
+            }
+
+            from src.application.services.runtime_settings_service import RuntimeSettingsService
+            rt_settings = RuntimeSettingsService.get_instance(sql_adapter=self.order_repository)
 
             # Fair Pay-Per-Lead Tiered Pricing (Strategy Financial Model)
             total_qualified = job_result.get("total_qualified", len(job_result.get("leads", [])))
+            query_text = req.get("offer_description") or req.get("rfq_specifications") or campaign_id or " ".join(exec_kwargs.get("keywords_include", []))
+
+            # Evaluate Exception-Only HITL Escalation Triggers (at most 1 aggregated card per order)
+            hitl_triggers: List[str] = []
+            hitl_enabled = bool(rt_settings.get("hitl_enabled", True))
+            if hitl_enabled and isinstance(relevance_audit, dict) and relevance_audit:
+                reviewed_cnt = int(relevance_audit.get("total_reviewed", 0))
+                rejected_cnt = int(relevance_audit.get("total_rejected", 0))
+                high_rej_pct = int(rt_settings.get("hitl_high_rejection_rate_pct", 60))
+                low_yield_pct = int(rt_settings.get("hitl_low_yield_ratio_pct", 50))
+                if total_qualified == 0:
+                    hitl_triggers.append("zero_yield")
+                elif limit > 0 and (total_qualified / float(limit) * 100.0) < low_yield_pct:
+                    hitl_triggers.append("low_yield")
+                if reviewed_cnt >= 3 and (rejected_cnt / float(reviewed_cnt) * 100.0) >= high_rej_pct:
+                    hitl_triggers.append("high_contamination")
+                if relevance_audit.get("borderline_candidates"):
+                    hitl_triggers.append("borderline_leads")
+                if relevance_audit.get("used_fallback") and reviewed_cnt > 0:
+                    hitl_triggers.append("reviewer_fallback")
+
+            if hitl_triggers:
+                hitl_country = req.get("country") or job_result.get("country") or "CO"
+                hitl_summary = {
+                    "termination_reason": relevance_audit.get("termination_reason"),
+                    "rounds_executed": relevance_audit.get("rounds_executed", 0),
+                    "lakehouse_prefiltered_count": relevance_audit.get("lakehouse_prefiltered_count", 0),
+                    "rejection_reasons_by_sector": relevance_audit.get("rejection_reasons_by_sector") or {},
+                    "rejected_samples": (relevance_audit.get("rejected_samples") or [])[:10],
+                    "borderline_candidates": (relevance_audit.get("borderline_candidates") or [])[:8],
+                    "proposed_negative_terms": relevance_audit.get("proposed_negative_terms") or [],
+                }
+                created_review_id = f"hitl_{order_id}"
+                if hasattr(self.order_repository, "create_hitl_review_item"):
+                    try:
+                        created_hitl = self.order_repository.create_hitl_review_item(
+                            order_id=order_id,
+                            triggers=hitl_triggers,
+                            country=hitl_country,
+                            city=city,
+                            prompt=query_text,
+                            sector_id=req.get("sector"),
+                            requested_limit=limit,
+                            delivered_count=total_qualified,
+                            evaluated_count=int(relevance_audit.get("total_reviewed", 0)),
+                            rejected_count=int(relevance_audit.get("total_rejected", 0)),
+                            summary_payload=hitl_summary,
+                        )
+                        if isinstance(created_hitl, dict) and created_hitl.get("review_id"):
+                            created_review_id = created_hitl["review_id"]
+                            relevance_audit["hitl_review_id"] = created_review_id
+                    except Exception as hitl_db_err:
+                        logger.warning(f"[WorkerDaemon] HITL DB record skipped for `{order_id}`: {hitl_db_err}")
+
+                if hasattr(self.alert_dispatcher, "send_hitl_review_card"):
+                    try:
+                        self.alert_dispatcher.send_hitl_review_card(
+                            review_id=created_review_id,
+                            order_id=order_id,
+                            triggers=hitl_triggers,
+                            country=hitl_country,
+                            city=city,
+                            prompt=query_text,
+                            requested_limit=limit,
+                            delivered_count=total_qualified,
+                            evaluated_count=int(relevance_audit.get("total_reviewed", 0)),
+                            rejected_count=int(relevance_audit.get("total_rejected", 0)),
+                            summary_payload=hitl_summary,
+                        )
+                    except Exception as hitl_alert_err:
+                        logger.warning(f"[WorkerDaemon] HITL Slack dispatch skipped for `{order_id}`: {hitl_alert_err}")
+
             if total_qualified == 0:
                 err_msg = job_result.get("message") or "No se encontraron prospectos que superaran los filtros de calidad o el registro mercantil estuvo inaccesible."
+                hold_zero_yield = bool(rt_settings.get("hitl_hold_zero_yield_orders", True))
+                has_audit_context = isinstance(relevance_audit, dict) and bool(relevance_audit)
+                if hold_zero_yield and has_audit_context and hasattr(self.order_repository, "mark_pending_hitl_review"):
+                    hold_msg = (
+                        "Tu requerimiento es altamente específico. Nuestro equipo de analistas está realizando una "
+                        "verificación ampliada sobre registros oficiales para garantizar precisión y te notificará por correo."
+                    )
+                    print(f"[WorkerDaemon] [HITL] Order `{order_id}` yielded 0 verified leads after closed-loop review. Holding in `pending_hitl_review`.")
+                    self.order_repository.mark_pending_hitl_review(
+                        order_id=order_id,
+                        reason=hold_msg,
+                        relevance_audit=relevance_audit,
+                    )
+                    return True
+
                 print(f"[WorkerDaemon] [WARN] Order `{order_id}` produced 0 qualified leads. Marking failed.")
                 if hasattr(self.order_repository, "mark_failed"):
                     self.order_repository.mark_failed(order_id, err_msg)

@@ -60,12 +60,17 @@ QUERY_STOP_WORDS = {
     "tipo", "clase", "marca", "marcas", "similar", "similares", "contactarme", "contactar", "contacto",
     "donde", "pueda", "toda", "todo", "todos", "todas", "pais", "país",
     # Geography meta-words
-    "colombia", "ecuador", "dominicana", "medellin", "medellín", "bogota",
-    "bogotá", "cali", "barranquilla", "quito", "guayaquil", "santo", "domingo",
-    "ciudad", "ciudades", "pais", "país", "nacional", "todo", "toda", "todos", "todas",
+    "colombia", "ecuador", "dominicana", "dominicano", "republica", "república", "republicad",
+    "medellin", "medellín", "bogota", "bogotá", "cali", "barranquilla", "quito", "guayaquil",
+    "santo", "domingo", "santiago", "ciudad", "ciudades", "pais", "país", "nacional",
+    "todo", "toda", "todos", "todas",
+    # Transactional / generic action verbs
+    "vendan", "venden", "vende", "vender", "vendo", "compren", "compran", "compra", "comprar",
+    "ofrezcan", "ofrecen", "ofrece", "hagan", "hacen", "tengan", "tienen", "necesiten",
+    "buscan", "puedan", "presten", "suministren", "distribuyan", "comercialicen",
     # Generic filler words and polysemic unigrams (purge solitary occurrences to avoid polluting domain query)
     "espacio", "espacios", "servicio", "servicios", "sector", "sectores", "alta", "buena",
-    "basico", "básico", "basica", "básica", "tier", "nivel",
+    "basico", "básico", "basica", "básica", "tier", "nivel", "equipo", "equipos",
     "desarrollo", "soluciones", "gestion", "gestión", "consultoria", "consultoría",
     "actividades", "integral", "integrales", "asesoria", "asesoría"
 }
@@ -579,15 +584,16 @@ class BriefParserService:
                 directionality = "vendor_to_clients"
             roles = ["Director de Nuevos Negocios", "Gerente de Proyectos", "Director de Expansión", "Gerente General"]
         if "lockers mobiliario" in compound_kws:
-            lockers_ciius = ["3100", "3110", "2599", "4644", "4663"]
+            lockers_ciius = ["3110", "3100", "2599", "4644"]
             domain_ciius = lockers_ciius + [c for c in domain_ciius if c not in lockers_ciius]
+            ciiu_codes = list(domain_ciius)  # Authoritative furniture/lockers CIIUs supersede noisy BM25
             if not explicit_directionality:
                 directionality = "client_to_vendors"
             roles = ["Gerente de Ventas", "Director Comercial", "Gerente General", "Ejecutivo de Cuentas"]
-            sectors = ["manufacturing_industrial", "muebles_oficina_lockers"]
+            sectors = ["muebles_oficina_lockers", "manufacturing_industrial"]
 
-        if domain_ciius:
-            ciiu_codes = domain_ciius + ciiu_codes
+        if domain_ciius and not ("lockers mobiliario" in compound_kws):
+            ciiu_codes = domain_ciius + [c for c in ciiu_codes if c not in domain_ciius]
 
         # Remove prompt meta-words and Spanish stopwords
         raw_words = [w for w in re.findall(r"\b[a-záéíóúñ]{4,}\b", lower) if w not in QUERY_STOP_WORDS]
@@ -607,6 +613,23 @@ class BriefParserService:
         if exclude_match:
             ex_terms = [t.strip() for t in exclude_match.group(1).split(",") if len(t.strip()) > 3]
             keywords_exclude.extend(ex_terms[:4])
+
+        # Build structured Intent Contract & Reviewer Rubric (positive vs negative guardrails)
+        rubric_must_be: List[str] = list(keywords_include[:5])
+        rubric_must_not_be: List[str] = list(keywords_exclude)
+        if "lockers mobiliario" in compound_kws:
+            rubric_must_be = ["lockers", "casilleros", "muebles metalicos", "mobiliario de oficina", "estanterias"]
+            for neg in ("software", "computadores", "servidores", "tecnologia informatica", "telecomunicaciones", "obra civil"):
+                if neg not in rubric_must_not_be:
+                    rubric_must_not_be.append(neg)
+        elif any(k in compound_kws for k in ("videoconferencia", "audiovisuales", "telecomunicaciones")):
+            for neg in ("construccion", "obra civil", "alimentos", "limpieza", "vigilancia"):
+                if neg not in rubric_must_not_be:
+                    rubric_must_not_be.append(neg)
+        elif "contech software" in compound_kws:
+            for neg in ("alimentos", "restaurante", "ropa", "calzado", "peluqueria"):
+                if neg not in rubric_must_not_be:
+                    rubric_must_not_be.append(neg)
 
         # RFQ specifications if buyer mode
         rfq_specifications = None
@@ -647,6 +670,10 @@ class BriefParserService:
             "rfq_specifications": rfq_specifications,
             "keywords_include": keywords_include,
             "keywords_exclude": keywords_exclude,
+            "reviewer_rubric": {
+                "must_be": rubric_must_be,
+                "must_not_be": rubric_must_not_be,
+            },
             "discovered_tokens": {
                 "raw_keywords": words[:10],
                 "primary_country": primary_country,
@@ -682,6 +709,7 @@ class BriefParserService:
             '  "rfq_specifications": "tender requirements or null",\n'
             '  "keywords_include": ["3 to 5 substantive nouns that appear in legal corporate objects in registries (e.g. constructora, obras civiles, edificaciones, ingenieria civil). Never include generic marketing slogans or features like planoteca, visor, offline, conecta."],\n'
             '  "keywords_exclude": ["true negative exclusion filters requested by the user (e.g. intermediarios, agencias). NEVER include benefits or marketing terms (e.g. do NOT exclude construir)."],\n'
+            '  "reviewer_rubric": {"must_be": ["3-5 concrete product/service offerings a matching company MUST provide"], "must_not_be": ["3-6 unrelated industries/sectors that commonly cause false positives in registries and MUST be rejected (e.g. for furniture/lockers: software, computadores, servidores, telecomunicaciones, obra civil)"]},\n'
             '  "confidence_score": float between 0.85 and 0.99\n'
             "}\n"
             "CRITICAL RULES:\n"

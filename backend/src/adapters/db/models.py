@@ -78,6 +78,11 @@ class CompanyModel(Base):
     website_url: Any = Column(Text, nullable=True)
     website_status: Any = Column(String(64), default="UNVERIFIED", index=True)  # ONLINE_ACTIVE_HTTP200, OFFLINE_STATUTORY_ACTIVE, NO_INDEXED_PRESENCE
 
+    # Semantic Business Verification & Auto-Learning Lakehouse Memory
+    business_summary: Any = Column(Text, nullable=True)
+    semantic_confidence: Any = Column(Float, nullable=True)
+    semantic_verified_at: Any = Column(DateTime, nullable=True, index=True)
+
     created_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -714,12 +719,12 @@ class TaxonomyExclusionRuleModel(Base):
     """
     __tablename__ = "taxonomy_exclusion_rules"
 
-    rule_id = Column(String(64), primary_key=True, index=True)
-    target_sector_id = Column(String(64), ForeignKey("taxonomy_sectors.sector_id", ondelete="CASCADE"), nullable=True, index=True)
-    country_code = Column(String(4), default="ALL", nullable=False, index=True)
-    rule_type = Column(String(32), nullable=False, index=True)  # representative_placeholder, bankrupt_status, sector_contradiction
-    term = Column(String(128), nullable=False, index=True)
-    is_active = Column(Boolean, default=True, index=True)
+    rule_id: Any = Column(String(64), primary_key=True, index=True)
+    target_sector_id: Any = Column(String(64), ForeignKey("taxonomy_sectors.sector_id", ondelete="CASCADE"), nullable=True, index=True)
+    country_code: Any = Column(String(4), default="ALL", nullable=False, index=True)
+    rule_type: Any = Column(String(32), nullable=False, index=True)  # representative_placeholder, bankrupt_status, sector_contradiction
+    term: Any = Column(String(128), nullable=False, index=True)
+    is_active: Any = Column(Boolean, default=True, index=True)
 
     sector = relationship("TaxonomySectorModel")
 
@@ -903,3 +908,83 @@ class AffiliateCommissionRuleModel(Base):
             "commission_percentage": self.commission_percentage,
             "customer_discount_percentage": self.customer_discount_percentage,
         }
+
+
+# ==============================================================================
+# RUNTIME SETTINGS & HUMAN-IN-THE-LOOP (HITL) ESCALATION QUEUE
+# ==============================================================================
+
+class SystemSettingModel(Base):
+    """
+    Hot-reloadable operational configuration table (zero-redeploy tuning).
+    """
+    __tablename__ = "system_settings"
+
+    key: Any = Column(String(128), primary_key=True, index=True)
+    value_json: Any = Column(JSON, nullable=False)
+    value_type: Any = Column(String(32), nullable=False, default="str")
+    category: Any = Column(String(64), nullable=False, default="general", index=True)
+    description: Any = Column(Text, nullable=True)
+    updated_by: Any = Column(String(128), nullable=True, default="system")
+    updated_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "key": self.key,
+            "value": self.value_json,
+            "value_type": self.value_type,
+            "category": self.category,
+            "description": self.description,
+            "updated_by": self.updated_by,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
+class HitlReviewItemModel(Base):
+    """
+    Exception-only Human-In-The-Loop review queue for anomalous orders,
+    borderline relevance candidates, high contamination rates, or 0-lead queries.
+    """
+    __tablename__ = "hitl_review_items"
+
+    review_id: Any = Column(String(64), primary_key=True, index=True)
+    order_id: Any = Column(String(64), nullable=False, index=True)
+    country: Any = Column(String(8), nullable=False, default="CO", index=True)
+    city: Any = Column(String(128), nullable=True)
+    prompt: Any = Column(Text, nullable=True)
+    sector_id: Any = Column(String(128), nullable=True, index=True)
+    triggers: Any = Column(JSON, nullable=False, default=list)  # e.g. ["high_contamination", "borderline_leads", "low_yield"]
+    status: Any = Column(String(32), nullable=False, default="open", index=True)  # open, resolved, dismissed
+    requested_limit: Any = Column(Integer, default=0)
+    delivered_count: Any = Column(Integer, default=0)
+    evaluated_count: Any = Column(Integer, default=0)
+    rejected_count: Any = Column(Integer, default=0)
+    summary_payload: Any = Column(JSON, nullable=False, default=dict)  # grouped reasons, borderline candidates, proposed negatives
+    resolution_action: Any = Column(String(64), nullable=True)  # approve_exclusions, override_company_ciiu, dismiss
+    resolution_notes: Any = Column(Text, nullable=True)
+    resolved_by: Any = Column(String(128), nullable=True)
+    created_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    resolved_at: Any = Column(DateTime, nullable=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "review_id": self.review_id,
+            "order_id": self.order_id,
+            "country": self.country,
+            "city": self.city,
+            "prompt": self.prompt,
+            "sector_id": self.sector_id,
+            "triggers": self.triggers or [],
+            "status": self.status,
+            "requested_limit": self.requested_limit or 0,
+            "delivered_count": self.delivered_count or 0,
+            "evaluated_count": self.evaluated_count or 0,
+            "rejected_count": self.rejected_count or 0,
+            "summary_payload": self.summary_payload or {},
+            "resolution_action": self.resolution_action,
+            "resolution_notes": self.resolution_notes,
+            "resolved_by": self.resolved_by,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
+        }
+

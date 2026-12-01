@@ -26,9 +26,11 @@ class WebhookAlertAdapter:
         self,
         webhook_url: Optional[str] = None,
         feed_webhook_url: Optional[str] = None,
+        hitl_webhook_url: Optional[str] = None,
     ):
         self.webhook_url = webhook_url or os.environ.get("ALERT_WEBHOOK_URL", "")
         self.feed_webhook_url = feed_webhook_url or os.environ.get("ORDERS_FEED_WEBHOOK_URL", "")
+        self.hitl_webhook_url = hitl_webhook_url or os.environ.get("HITL_REVIEW_WEBHOOK_URL", "")
 
     def send_alert(
         self,
@@ -332,4 +334,91 @@ class WebhookAlertAdapter:
             return res.status_code in (200, 201, 204)
         except Exception as e:
             logger.warning(f"[FinancialAlert] Failed to dispatch financial alert: {e}")
+            return False
+
+    def send_hitl_review_card(
+        self,
+        review_id: str,
+        order_id: str,
+        triggers: list,
+        country: str,
+        city: str,
+        prompt: str,
+        requested_limit: int,
+        delivered_count: int,
+        evaluated_count: int,
+        rejected_count: int,
+        summary_payload: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """
+        Dispatches ONE aggregated, exception-only Human-In-The-Loop review card
+        to #michito-hitl-reviews (HITL_REVIEW_WEBHOOK_URL, fallback ALERT_WEBHOOK_URL).
+        """
+        dest_url = self.hitl_webhook_url or self.webhook_url
+        raw_env = (os.environ.get("ENVIRONMENT") or "development").upper()
+        payload_data = summary_payload or {}
+
+        c_flag = "🇨🇴" if (country or "").upper() == "CO" else ("🇩🇴" if (country or "").upper() == "DO" else ("🇪🇨" if (country or "").upper() == "EC" else "🌎"))
+        triggers_str = ", ".join(triggers or [])
+        grouped_reasons = payload_data.get("rejection_reasons_by_sector") or {}
+        reasons_lines = [f"• {sec}: {cnt}" for sec, cnt in list(grouped_reasons.items())[:5]]
+        borderline = payload_data.get("borderline_candidates") or []
+        borderline_lines = [
+            f"• {b.get('company_name', 'N/A')} ({b.get('confidence', 0)}/100) — {b.get('reason', '')[:90]}"
+            for b in borderline[:5]
+        ]
+        proposed_negs = payload_data.get("proposed_negative_terms") or []
+
+        logger.warning(
+            f"[HITLReview] [{raw_env}] Review `{review_id}` for Order `{order_id}` | "
+            f"Triggers: [{triggers_str}] | Yield: {delivered_count}/{requested_limit} "
+            f"(Evaluated: {evaluated_count}, Rejected: {rejected_count})"
+        )
+
+        if not dest_url or os.environ.get("ENVIRONMENT") == "test" or os.environ.get("TESTING") == "1":
+            return False
+
+        card_text = (
+            f"*[{raw_env}] [P1 - HITL REVIEW] {c_flag} Order `{order_id}` (`{review_id}`)*\n"
+            f"*Triggers*: `{triggers_str}`\n"
+            f"*Coverage*: {city} ({country}) | *Yield*: `{delivered_count}/{requested_limit}` "
+            f"(Reviewed: `{evaluated_count}`, Rejected: `{rejected_count}`)\n"
+            f"*Prompt*: {(prompt or '')[:220]}\n"
+        )
+        if reasons_lines:
+            card_text += "*Top Rejection Buckets*:\n" + "\n".join(reasons_lines) + "\n"
+        if borderline_lines:
+            card_text += "*Borderline Candidates (Spot-Check)*:\n" + "\n".join(borderline_lines) + "\n"
+        if proposed_negs:
+            card_text += f"*Proposed Negative Exclusions*: `{', '.join(proposed_negs[:8])}`\n"
+        card_text += f"*Resolve API*: `POST /api/v1/admin/hitl/{review_id}/resolve`"
+
+        try:
+            if "slack.com" in dest_url:
+                body = {"text": card_text}
+            elif "discord.com" in dest_url:
+                body = {
+                    "username": "Michito HITL Desk",
+                    "content": card_text[:1900],
+                }
+            else:
+                body = {
+                    "event": "michito.hitl.review",
+                    "environment": raw_env,
+                    "review_id": review_id,
+                    "order_id": order_id,
+                    "triggers": triggers,
+                    "country": country,
+                    "city": city,
+                    "prompt": prompt,
+                    "requested_limit": requested_limit,
+                    "delivered_count": delivered_count,
+                    "evaluated_count": evaluated_count,
+                    "rejected_count": rejected_count,
+                    "summary": payload_data,
+                }
+            res = requests.post(dest_url, json=body, headers={"Content-Type": "application/json"}, timeout=3.5)
+            return res.status_code in (200, 201, 204)
+        except Exception as e:
+            logger.warning(f"[HITLReview] Failed to dispatch HITL card: {e}")
             return False

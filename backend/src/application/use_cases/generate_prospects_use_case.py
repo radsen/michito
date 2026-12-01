@@ -516,6 +516,7 @@ class GenerateProspectsUseCase:
         dgii_harvester: Optional[Any] = None,
         supercias_harvester: Optional[Any] = None,
         order_repository: Optional[Any] = None,
+        relevance_reviewer: Optional[Any] = None,
     ):
         self.harvester_co = harvester_co
         self.harvester_dr = harvester_dr
@@ -531,6 +532,49 @@ class GenerateProspectsUseCase:
         self.dgii_harvester = dgii_harvester or DgiiRncAdapter()
         self.supercias_harvester = supercias_harvester or SuperciasEcuadorAdapter()
         self.order_repository = order_repository
+        if relevance_reviewer is not None:
+            self.relevance_reviewer = relevance_reviewer
+        else:
+            from src.application.services.relevance_reviewer_service import RelevanceReviewerService
+            self.relevance_reviewer = RelevanceReviewerService()
+
+    @staticmethod
+    def _invoke_harvester_paginated(
+        harvester: Any,
+        base_kwargs: Dict[str, Any],
+        c_code: str,
+        round_num: int,
+        seen_tax_ids: Set[str],
+        learned_negatives: List[str],
+    ) -> List[Dict[str, Any]]:
+        """
+        Safely invokes a registry harvester with backfill pagination and learned exclusions
+        only when the adapter signature accepts them (preserves full compatibility with mocks).
+        """
+        import inspect
+        call_kwargs = dict(base_kwargs)
+        if learned_negatives:
+            existing_excl = list(call_kwargs.get("exclude_keywords") or [])
+            for neg in learned_negatives:
+                if neg and neg not in existing_excl:
+                    existing_excl.append(neg)
+            call_kwargs["exclude_keywords"] = existing_excl
+
+        try:
+            sig = inspect.signature(harvester.fetch_candidates)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            if round_num > 1:
+                if c_code == "DO" and ("start_page" in params or has_var_kw):
+                    call_kwargs["start_page"] = 1 + (round_num - 1) * 3
+                elif c_code == "CO" and ("offset" in params or has_var_kw):
+                    call_kwargs["offset"] = (round_num - 1) * max(int(call_kwargs.get("limit", 50)), 100)
+            if seen_tax_ids and ("exclude_tax_ids" in params or has_var_kw):
+                call_kwargs["exclude_tax_ids"] = seen_tax_ids
+        except Exception:
+            pass
+
+        return harvester.fetch_candidates(**call_kwargs)
 
     def execute(
         self,
@@ -557,6 +601,7 @@ class GenerateProspectsUseCase:
         directionality: str = "vendor_to_clients",
         rfq_specifications: Optional[str] = None,
         geographic_scope: str = "metro_area",
+        reviewer_rubric: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         print("=" * 80)
         print("[ENGINE] UNIVERSAL MULTI-COUNTRY B2B PROSPECTOR & INTENT ENGINE (MICHITO)")
@@ -932,6 +977,44 @@ class GenerateProspectsUseCase:
         scanned_cities: List[str] = []
         territory_fulfillment: Dict[str, Dict[str, Any]] = {}
 
+        # Hot-reloadable relevance & backfill guardrails (DB -> env -> default)
+        from src.application.services.runtime_settings_service import RuntimeSettingsService
+        rt_settings = RuntimeSettingsService.get_instance(sql_adapter=self.order_repository)
+        rel_max_rounds = int(rt_settings.get("relevance_max_rounds", 3))
+        rel_min_confidence = int(rt_settings.get("relevance_min_confidence", 80))
+        rel_oversample = float(rt_settings.get("relevance_oversample_factor", 2.5))
+        rel_eval_mult = int(rt_settings.get("relevance_max_evaluated_multiplier", 6))
+        rel_eval_abs_cap = int(rt_settings.get("relevance_max_evaluated_absolute_cap", 1500))
+        rel_max_empty_rounds = int(rt_settings.get("relevance_max_consecutive_empty_rounds", 2))
+        rel_max_llm_calls = int(rt_settings.get("relevance_max_llm_calls_per_order", 40))
+        rel_require_evidence = bool(rt_settings.get("relevance_require_evidence", True))
+        hitl_borderline_low = int(rt_settings.get("hitl_borderline_low", 65))
+
+        effective_query_text = (
+            offer_description
+            or rfq_specifications
+            or (" ".join(kw_include) if kw_include else "")
+            or campaign_name
+            or campaign_id
+        )
+        relevance_audit: Dict[str, Any] = {
+            "rounds_executed": 0,
+            "max_rounds_configured": rel_max_rounds,
+            "min_confidence_configured": rel_min_confidence,
+            "lakehouse_prefiltered_count": 0,
+            "total_reviewed": 0,
+            "total_accepted": 0,
+            "total_rejected": 0,
+            "llm_calls": 0,
+            "llm_cost_cop": 0.0,
+            "used_fallback": False,
+            "termination_reason": "PENDING",
+            "proposed_negative_terms": [],
+            "rejection_reasons_by_sector": {},
+            "rejected_samples": [],
+            "borderline_candidates": [],
+        }
+
         for territory in normalized_territories:
             c_code = territory["country"]
             c_region = territory["region"]
@@ -1274,438 +1357,745 @@ class GenerateProspectsUseCase:
             harvest_time_total += t_harv_elapsed
             print(f"   Retrieved {len(raw_candidates)} candidate entities in {target_city} ({t_harv_elapsed:.2f}s).")
 
-            # Fast concurrent website audit & contact extraction fan-out
-            try:
-                web_auditor.batch_audit_and_extract(raw_candidates, max_workers=8)
-            except Exception as b_err:
-                print(f"[GenerateProspects] Batch website audit warning: {b_err}")
-
             t_verif_city_start = time.time()
-            for item in raw_candidates:
-                total_candidates_scanned += 1
-                if territory_selected >= t_quota or len(all_selected) >= limit:
-                    break
 
-                nit = item["nit"]
-                company_name = item["company_name"]
+            def _run_deliverability_pass(batch_items: List[Dict[str, Any]], max_collect: int) -> List[Dict[str, Any]]:
+                nonlocal total_candidates_scanned
+                round_deliverable: List[Dict[str, Any]] = []
+                for item in batch_items:
+                    total_candidates_scanned += 1
+                    if len(round_deliverable) >= max_collect:
+                        break
 
-                # Deduplication Check (Against Ledger & Active Batch)
-                if ledger.is_seen(nit, company_name, email=item.get("email", ""), campaign=campaign_id) or any(s["nit"] == nit for s in all_selected):
-                    continue
+                    nit = item["nit"]
+                    company_name = item["company_name"]
 
-                # Customer & Competitor Exclusion Filter
-                nit_clean = re.sub(r"\D", "", nit or "")
-                nit_stripped = (nit or "").strip().replace(".", "").replace(" ", "")
-                cand_email = (item.get("email") or "").strip().lower()
-                cand_website = (item.get("website") or "").strip().lower()
-                cand_email_domain = cand_email.split("@")[1].strip().lower() if "@" in cand_email else ""
-                cand_url_domain = re.sub(r"^https?://(www\.)?", "", cand_website).split("/")[0].strip()
+                    # Deduplication Check (Against Ledger & Active Batch)
+                    if ledger.is_seen(nit, company_name, email=item.get("email", ""), campaign=campaign_id) or any(s["nit"] == nit for s in all_selected):
+                        continue
 
-                if (
-                    nit_clean in clean_excl_nits
-                    or nit_stripped in clean_excl_nits
-                    or (cand_email_domain and any(d in cand_email_domain for d in clean_excl_domains))
-                    or (cand_url_domain and any(d in cand_url_domain for d in clean_excl_domains))
-                    or any(kw in company_name.lower() for kw in clean_excl_keywords)
-                ):
-                    print(f"   [Exclusion Gate] Skipping excluded account: {company_name} ({c_tax_type}: {nit})")
-                    continue
+                    # Customer & Competitor Exclusion Filter
+                    nit_clean = re.sub(r"\D", "", nit or "")
+                    nit_stripped = (nit or "").strip().replace(".", "").replace(" ", "")
+                    cand_email = (item.get("email") or "").strip().lower()
+                    cand_website = (item.get("website") or "").strip().lower()
+                    cand_email_domain = cand_email.split("@")[1].strip().lower() if "@" in cand_email else ""
+                    cand_url_domain = re.sub(r"^https?://(www\.)?", "", cand_website).split("/")[0].strip()
 
-                email = (item.get("email") or "").strip()
-                phone = (item.get("phone") or "").strip()
+                    if (
+                        nit_clean in clean_excl_nits
+                        or nit_stripped in clean_excl_nits
+                        or (cand_email_domain and any(d in cand_email_domain for d in clean_excl_domains))
+                        or (cand_url_domain and any(d in cand_url_domain for d in clean_excl_domains))
+                        or any(kw in company_name.lower() for kw in clean_excl_keywords)
+                    ):
+                        print(f"   [Exclusion Gate] Skipping excluded account: {company_name} ({c_tax_type}: {nit})")
+                        continue
 
-                # Pre-audit Website Contact Extraction & Enrichment Gate
-                # If phone is missing or email lacks MX, but candidate has a registered portal or corporate domain, scrape contact points
-                candidate_url = item.get("website") or item.get("website_url") or ""
-                digits_phone = re.sub(r"\D", "", phone or "")
-                is_missing_contact = len(digits_phone) < 7 or not email or "@" not in email
+                    email = (item.get("email") or "").strip()
+                    phone = (item.get("phone") or "").strip()
 
-                if not candidate_url and email and "@" in email and not any(pub in email.lower() for pub in ("@gmail.com", "@hotmail.com", "@yahoo.com", "@outlook.com")):
-                    candidate_domain = email.split("@")[1].strip().lower()
-                    candidate_url = f"https://www.{candidate_domain}"
+                    # Pre-audit Website Contact Extraction & Enrichment Gate
+                    # If phone is missing or email lacks MX, but candidate has a registered portal or corporate domain, scrape contact points
+                    candidate_url = item.get("website") or item.get("website_url") or ""
+                    digits_phone = re.sub(r"\D", "", phone or "")
+                    is_missing_contact = len(digits_phone) < 7 or not email or "@" not in email
 
-                if candidate_url:
-                    try:
-                        ok_site, audited_url, audit_note, extracted = web_auditor.audit_and_extract(candidate_url, company_name)
-                        if ok_site and isinstance(extracted, dict):
-                            # Store multi-contact data
-                            item["additional_emails"] = extracted.get("additional_emails", [])
-                            item["additional_phones"] = extracted.get("additional_phones", [])
-                            item["sales_emails"] = extracted.get("sales_emails", [])
-                            item["procurement_emails"] = extracted.get("procurement_emails", [])
-                            if extracted.get("whatsapp"):
-                                item["whatsapp"] = extracted["whatsapp"]
-                            item["contact_source"] = "Website Contact Crawler" if (extracted.get("emails") or extracted.get("phones")) else "Official Commercial Registry"
+                    if not candidate_url and email and "@" in email and not any(pub in email.lower() for pub in ("@gmail.com", "@hotmail.com", "@yahoo.com", "@outlook.com")):
+                        candidate_domain = email.split("@")[1].strip().lower()
+                        candidate_url = f"https://www.{candidate_domain}"
 
-                            # Enrich phone if missing or invalid
-                            p_phone = extracted.get("primary_phone")
-                            if isinstance(p_phone, str) and len(digits_phone) < 7:
+                    if candidate_url:
+                        try:
+                            ok_site, audited_url, audit_note, extracted = web_auditor.audit_and_extract(candidate_url, company_name)
+                            if ok_site and isinstance(extracted, dict):
+                                # Store multi-contact data & business evidence
+                                item["additional_emails"] = extracted.get("additional_emails", [])
+                                item["additional_phones"] = extracted.get("additional_phones", [])
+                                item["sales_emails"] = extracted.get("sales_emails", [])
+                                item["procurement_emails"] = extracted.get("procurement_emails", [])
+                                if extracted.get("whatsapp"):
+                                    item["whatsapp"] = extracted["whatsapp"]
+                                item["contact_source"] = "Website Contact Crawler" if (extracted.get("emails") or extracted.get("phones")) else "Official Commercial Registry"
+                                biz_ev = extracted.get("business_evidence")
+                                if isinstance(biz_ev, dict):
+                                    if biz_ev.get("site_title"):
+                                        item["site_title"] = biz_ev["site_title"]
+                                    if biz_ev.get("meta_description"):
+                                        item["meta_description"] = biz_ev["meta_description"]
+                                    if biz_ev.get("h1_headings"):
+                                        item["h1_headings"] = biz_ev["h1_headings"]
+                                    if biz_ev.get("business_snippet"):
+                                        item["website_business_snippet"] = biz_ev["business_snippet"]
+                                    if biz_ev.get("business_summary") and not item.get("business_summary"):
+                                        item["business_summary"] = biz_ev["business_summary"]
+
+                                # Enrich phone if missing or invalid
+                                p_phone = extracted.get("primary_phone")
+                                if isinstance(p_phone, str) and len(digits_phone) < 7:
+                                    phone = p_phone
+                                    item["phone"] = phone
+                                    item["phone_type"] = "CORPORATE_WHATSAPP" if extracted.get("whatsapp") else "WEBSITE_SCRAPED"
+                                    digits_phone = re.sub(r"\D", "", phone)
+
+                                # Enrich email if missing, invalid, or external statutory/accounting inbox
+                                p_email = (extracted.get("sales_emails") or [None])[0] or extracted.get("primary_email")
+                                is_statutory = any(p in email.lower() for p in ("notificacion", "notificaciones@", "facturacion@", "contabilidad@", "juridico@", "abogado", "revisor"))
+                                if isinstance(p_email, str) and (not email or "@" not in email or is_statutory):
+                                    if email and email != p_email and email not in item.get("additional_emails", []):
+                                        item.setdefault("additional_emails", []).append(email)
+                                    email = p_email
+                                    item["email"] = email
+                        except Exception:
+                            pass
+
+                    # Phone Gate: Tier-adaptive validation and line classification
+                    phone_info = classify_phone(phone, country=c_code)
+                    digits_phone = re.sub(r"\D", "", phone or "")
+
+                    # Tier 2 and Tier 3 strictly require verified direct phone numbers.
+                    # Tier 1 (Directory) allows verified email/website directory entries if phone is pending.
+                    if tier >= 2:
+                        if len(digits_phone) < 7:
+                            continue
+                        if c_code == "DO":
+                            clean_do = digits_phone[1:] if digits_phone.startswith("1") and len(digits_phone) == 11 else digits_phone
+                            if len(clean_do) < 7:
+                                continue
+                        elif c_code == "EC":
+                            clean_ec = digits_phone[3:] if digits_phone.startswith("593") and len(digits_phone) >= 12 else digits_phone
+                            if len(clean_ec) < 7:
+                                continue
+                        else:
+                            clean_co = digits_phone[2:] if digits_phone.startswith("57") and len(digits_phone) >= 12 else digits_phone
+                            if len(clean_co) < 7:
+                                continue
+
+                    # Deliverability Gate: DNS MX verification & Socket SMTP handshake
+                    if item.get("mx_host"):
+                        ok_mx, mx_host = True, item["mx_host"]
+                    else:
+                        ok_mx, mx_host = self.verify_mx_fn(email)
+                    if not ok_mx:
+                        continue
+
+                    if self.mailbox_verifier and tier >= 2:
+                        try:
+                            mb_status = self.mailbox_verifier.verify_email(email, mx_host=mx_host)
+                            if mb_status == "invalid":
+                                continue
+                        except Exception:
+                            pass
+
+                    is_corporate_domain = not any(
+                        pub in email for pub in ("@gmail.com", "@hotmail.com", "@yahoo.com", "@outlook.com")
+                    )
+
+                    # Website Resolution & Quality Audit Gate
+                    if not candidate_url and is_corporate_domain:
+                        candidate_domain = email.split("@")[1].strip().lower()
+                        candidate_url = f"https://www.{candidate_domain}"
+
+                    if tier == 1:
+                        is_active_web = True
+                        audited_url = candidate_url or f"https://{email.split('@')[1].strip()}"
+                        audit_note = "Validado por Dominio Corporativo & MX"
+                    elif item.get("website_audit_status") == "ONLINE_ACTIVE_HTTP200" and candidate_url:
+                        is_active_web, audited_url, audit_note = True, candidate_url, "Sitio Web Auditado y Activo HTTP 200"
+                    else:
+                        audit_res = web_auditor.audit(candidate_url, company_name)
+                        if isinstance(audit_res, (list, tuple)) and len(audit_res) >= 3:
+                            is_active_web, audited_url, audit_note = audit_res[0], audit_res[1], audit_res[2]
+                        else:
+                            is_active_web, audited_url, audit_note = False, candidate_url, "Auditoría no concluyente"
+
+                        extracted_contacts = getattr(web_auditor, "last_extracted_contacts", {})
+                        extracted_evidence = getattr(web_auditor, "last_extracted_evidence", {})
+                        if is_active_web and isinstance(extracted_evidence, dict):
+                            if extracted_evidence.get("site_title"):
+                                item["site_title"] = extracted_evidence["site_title"]
+                            if extracted_evidence.get("meta_description"):
+                                item["meta_description"] = extracted_evidence["meta_description"]
+                            if extracted_evidence.get("h1_headings"):
+                                item["h1_headings"] = extracted_evidence["h1_headings"]
+                            if extracted_evidence.get("business_snippet"):
+                                item["website_business_snippet"] = extracted_evidence["business_snippet"]
+                            if extracted_evidence.get("business_summary") and not item.get("business_summary"):
+                                item["business_summary"] = extracted_evidence["business_summary"]
+                        if is_active_web and isinstance(extracted_contacts, dict):
+                            wa_val = extracted_contacts.get("whatsapp")
+                            if isinstance(wa_val, str) and wa_val and not item.get("whatsapp"):
+                                item["whatsapp"] = wa_val
+                                item["phone_type"] = "CORPORATE_WHATSAPP"
+                            p_phone = extracted_contacts.get("primary_phone")
+                            if isinstance(p_phone, str) and (not phone or len(digits_phone) < 7):
                                 phone = p_phone
                                 item["phone"] = phone
-                                item["phone_type"] = "CORPORATE_WHATSAPP" if extracted.get("whatsapp") else "WEBSITE_SCRAPED"
                                 digits_phone = re.sub(r"\D", "", phone)
 
-                            # Enrich email if missing, invalid, or external statutory/accounting inbox
-                            p_email = (extracted.get("sales_emails") or [None])[0] or extracted.get("primary_email")
-                            is_statutory = any(p in email.lower() for p in ("notificacion", "notificaciones@", "facturacion@", "contabilidad@", "juridico@", "abogado", "revisor"))
-                            if isinstance(p_email, str) and (not email or "@" not in email or is_statutory):
-                                if email and email != p_email and email not in item.get("additional_emails", []):
-                                    item.setdefault("additional_emails", []).append(email)
-                                email = p_email
-                                item["email"] = email
-                    except Exception:
-                        pass
+                        if not is_active_web:
+                            if tier == 3:
+                                continue
+                            # In Tier 2, if corporate domain and MX host are verified, validate via registry rather than discarding
+                            if is_corporate_domain and ok_mx:
+                                audited_url = candidate_url or f"https://{email.split('@')[1].strip()}"
+                                audit_note = "Validado por Registro Mercantil & Servidor MX"
+                            elif ok_mx and digits_phone and len(digits_phone) >= 7:
+                                audited_url = candidate_url if candidate_url and candidate_url != "No Provisto" else "No Disponible / Presencia Digital No Indexada"
+                                audit_note = "Validado por Registro Mercantil & Servidor MX (Sitio Web No Disponible / No Verificable)"
+                            else:
+                                continue
 
-                # Phone Gate: Tier-adaptive validation and line classification
-                phone_info = classify_phone(phone, country=c_code)
-                digits_phone = re.sub(r"\D", "", phone or "")
-
-                # Tier 2 and Tier 3 strictly require verified direct phone numbers.
-                # Tier 1 (Directory) allows verified email/website directory entries if phone is pending.
-                if tier >= 2:
-                    if len(digits_phone) < 7:
-                        continue
-                    if c_code == "DO":
-                        clean_do = digits_phone[1:] if digits_phone.startswith("1") and len(digits_phone) == 11 else digits_phone
-                        if len(clean_do) < 7:
-                            continue
-                    elif c_code == "EC":
-                        clean_ec = digits_phone[3:] if digits_phone.startswith("593") and len(digits_phone) >= 12 else digits_phone
-                        if len(clean_ec) < 7:
-                            continue
+                    # DANE / Regional Activity Classification
+                    item_ciiu = item.get("ciiu_code")
+                    if item_ciiu:
+                        try:
+                            ciiu_obj = CiiuCode.from_code(str(item_ciiu))
+                        except Exception:
+                            ciiu_obj = CiiuCode.infer_from_text(
+                                company_name=company_name,
+                                email=email,
+                                raw_desc=item.get("sector", "")
+                            )
                     else:
-                        clean_co = digits_phone[2:] if digits_phone.startswith("57") and len(digits_phone) >= 12 else digits_phone
-                        if len(clean_co) < 7:
-                            continue
-
-                # Deliverability Gate: DNS MX verification & Socket SMTP handshake
-                if item.get("mx_host"):
-                    ok_mx, mx_host = True, item["mx_host"]
-                else:
-                    ok_mx, mx_host = self.verify_mx_fn(email)
-                if not ok_mx:
-                    continue
-
-                if self.mailbox_verifier and tier >= 2:
-                    try:
-                        mb_status = self.mailbox_verifier.verify_email(email, mx_host=mx_host)
-                        if mb_status == "invalid":
-                            continue
-                    except Exception:
-                        pass
-
-                is_corporate_domain = not any(
-                    pub in email for pub in ("@gmail.com", "@hotmail.com", "@yahoo.com", "@outlook.com")
-                )
-
-                # Website Resolution & Quality Audit Gate
-                if not candidate_url and is_corporate_domain:
-                    candidate_domain = email.split("@")[1].strip().lower()
-                    candidate_url = f"https://www.{candidate_domain}"
-
-                if tier == 1:
-                    is_active_web = True
-                    audited_url = candidate_url or f"https://{email.split('@')[1].strip()}"
-                    audit_note = "Validado por Dominio Corporativo & MX"
-                elif item.get("website_audit_status") == "ONLINE_ACTIVE_HTTP200" and candidate_url:
-                    is_active_web, audited_url, audit_note = True, candidate_url, "Sitio Web Auditado y Activo HTTP 200"
-                else:
-                    audit_res = web_auditor.audit(candidate_url, company_name)
-                    if isinstance(audit_res, (list, tuple)) and len(audit_res) >= 3:
-                        is_active_web, audited_url, audit_note = audit_res[0], audit_res[1], audit_res[2]
-                    else:
-                        is_active_web, audited_url, audit_note = False, candidate_url, "Auditoría no concluyente"
-
-                    extracted_contacts = getattr(web_auditor, "last_extracted_contacts", {})
-                    if is_active_web and isinstance(extracted_contacts, dict):
-                        wa_val = extracted_contacts.get("whatsapp")
-                        if isinstance(wa_val, str) and wa_val and not item.get("whatsapp"):
-                            item["whatsapp"] = wa_val
-                            item["phone_type"] = "CORPORATE_WHATSAPP"
-                        p_phone = extracted_contacts.get("primary_phone")
-                        if isinstance(p_phone, str) and (not phone or len(digits_phone) < 7):
-                            phone = p_phone
-                            item["phone"] = phone
-                            digits_phone = re.sub(r"\D", "", phone)
-
-                    if not is_active_web:
-                        if tier == 3:
-                            continue
-                        # In Tier 2, if corporate domain and MX host are verified, validate via registry rather than discarding
-                        if is_corporate_domain and ok_mx:
-                            audited_url = candidate_url or f"https://{email.split('@')[1].strip()}"
-                            audit_note = "Validado por Registro Mercantil & Servidor MX"
-                        elif ok_mx and digits_phone and len(digits_phone) >= 7:
-                            audited_url = candidate_url if candidate_url and candidate_url != "No Provisto" else "No Disponible / Presencia Digital No Indexada"
-                            audit_note = "Validado por Registro Mercantil & Servidor MX (Sitio Web No Disponible / No Verificable)"
-                        else:
-                            continue
-
-                # DANE / Regional Activity Classification
-                item_ciiu = item.get("ciiu_code")
-                if item_ciiu:
-                    try:
-                        ciiu_obj = CiiuCode.from_code(str(item_ciiu))
-                    except Exception:
                         ciiu_obj = CiiuCode.infer_from_text(
                             company_name=company_name,
                             email=email,
                             raw_desc=item.get("sector", "")
                         )
-                else:
-                    ciiu_obj = CiiuCode.infer_from_text(
-                        company_name=company_name,
-                        email=email,
-                        raw_desc=item.get("sector", "")
-                    )
-                cand_division = ciiu_obj.code[:2] if len(ciiu_obj.code) >= 2 else ""
+                    cand_division = ciiu_obj.code[:2] if len(ciiu_obj.code) >= 2 else ""
 
-                # Cross-Sector Negative Division Guard (Dynamically Enforced from PostgreSQL Taxonomy)
-                if forbidden_divisions and cand_division in forbidden_divisions:
-                    continue
-
-                # Cross-Sector Positive Division Guard (Dynamically Enforced from PostgreSQL Taxonomy)
-                if allowed_divisions and cand_division not in allowed_divisions:
-                    continue
-
-                # Cross-Sector Negative Contamination Gate
-                # Rejects candidates whose reported sector or name fundamentally belongs to an incompatible industry
-                is_food_domain = bool(
-                    (effective_ciius and any(c.startswith(("463", "561", "10", "11")) for c in effective_ciius))
-                    or (kw_include and any(re.search(r"alimento|comida|restauran|viveres|abarrote|insumo.*restauran|catering|panader|lacteo|carnic", str(k).lower()) for k in kw_include))
-                )
-
-                if is_food_domain:
-                    company_raw_text = f"{company_name} {item.get('sector', '')} {ciiu_obj.description}".lower()
-                    food_contradictions = (
-                        "papeleria", "papelería", "contabilidad", "auditoria", "auditoría", "tributaria",
-                        "construccion", "construcción", "edificios", "bodegas", "obras civiles",
-                        "farmaceutic", "farmacéutic", "medicinal", "medicamento", "drogueria", "droguería",
-                        "cosmetico", "cosmético", "textil", "telas", "confeccion", "confección", "prendas de vestir", "ropa",
-                        "ferreteria", "ferretería", "metal", "metalurgic", "metalúrgic", "tornillo",
-                        "maquinaria agricola", "tractor", "repuestos de vehiculos", "autopartes",
-                        "publicidad", "agencia de medios", "software", "inmobiliaria", "vigilancia", "seguridad privada"
-                    )
-                    has_contradiction = any(c_term in company_raw_text for c_term in food_contradictions)
-                    if has_contradiction:
-                        has_positive_food = any(f_term in company_raw_text for f_term in ("alimento", "restauran", "viveres", "abarrote", "gastronom", "comida", "lacteo", "carnic", "bebida"))
-                        if not has_positive_food:
-                            continue
-
-                is_hardware_or_av = bool(
-                    effective_ciius and any(c.startswith(("465", "263", "61")) for c in effective_ciius)
-                )
-                if is_hardware_or_av:
-                    cand_raw_text = f"{company_name} {item.get('sector', '')} {ciiu_obj.description}".lower()
-                    hw_contradictions = (
-                        "construccion", "construcción", "obras civiles", "concreto", "cemento", "edificios",
-                        "transporte de carga", "camiones", "vigilancia privada", "seguridad armada", "aseo y limpieza",
-                        "confeccion", "ropa", "calzado", "alimentos", "restaurante", "ganaderia"
-                    )
-                    if any(c_term in cand_raw_text for c_term in hw_contradictions):
-                        if not any(pos in cand_raw_text for pos in ("computo", "cómputo", "audio", "video", "videoconferencia", "redes", "telecom", "electroni", "electróni", "hardware", "tecnolog")):
-                            continue
-
-                is_design_or_branding = bool(
-                    effective_ciius and any(c.startswith(("741", "731", "181", "329", "202")) for c in effective_ciius)
-                )
-                if is_design_or_branding:
-                    cand_raw_text = f"{company_name} {item.get('sector', '')} {ciiu_obj.description}".lower()
-                    ds_contradictions = (
-                        "construccion", "construcción", "obras civiles", "concreto", "cemento",
-                        "transporte de carga", "vigilancia privada", "seguridad privada", "clinica", "hospital",
-                        "software", "desarrollo de sistemas", "programacion", "banco", "financiera"
-                    )
-                    if any(c_term in cand_raw_text for c_term in ds_contradictions):
-                        if not any(pos in cand_raw_text for pos in ("diseno", "diseño", "branding", "publicidad", "regalo", "promocional", "pintura", "mural", "grafic", "gráfico", "impresion", "impresión")):
-                            continue
-
-                # CIIU Specific Filtering if requested
-                if effective_ciius and len(effective_ciius) > 0:
-                    ciiu_clean = [c.upper().strip() for c in effective_ciius]
-                    cand_ciiu = ciiu_obj.code.upper()
-                    # Enforce exact match, prefix match, or 3-digit group match (e.g. 463 for food wholesale).
-                    # Strictly prohibit 2-digit wildcards on wholesale division 46 or general consulting 70.
-                    matches_ciiu = (
-                        cand_ciiu in ciiu_clean
-                        or any(cand_ciiu.startswith(prefix) for prefix in ciiu_clean)
-                        or any(len(prefix) >= 3 and cand_ciiu[:3] == prefix[:3] for prefix in ciiu_clean)
-                        or any(cand_ciiu[:2] == prefix[:2] and prefix[:2] not in ("46", "70", "74", "82") for prefix in ciiu_clean)
-                    )
-                    if not matches_ciiu:
-                        # Reject candidates whose 2-digit division is not allowed for this active sector
-                        if allowed_divisions and cand_division and cand_division not in allowed_divisions:
-                            continue
-
-                        # Fallback ONLY if company matches substantive domain keywords (never generic commercial modifiers)
-                        from src.application.services.brief_parser_service import QUERY_STOP_WORDS
-                        valid_substantive_kws = [
-                            k.lower().strip() for k in (kw_include or [])
-                            if k.lower().strip() not in QUERY_STOP_WORDS and len(k.strip()) >= 3 and (" " in k or len(k.strip()) >= 5)
-                        ]
-                        if not valid_substantive_kws and offer_description:
-                            valid_substantive_kws = [
-                                w.lower() for w in re.findall(r"\b[a-záéíóúñ]{4,}\b", offer_description.lower())
-                                if w.lower() not in QUERY_STOP_WORDS
-                            ]
-                        if not valid_substantive_kws:
-                            continue
-                        if not any(kw in company_name.lower() or kw in str(item.get("sector", "")).lower() for kw in valid_substantive_kws):
-                            continue
-
-                # Trigger 1: Public Contract Awards
-                if c_code == "DO":
-                    c_val = float(item.get("contract_val_dop") or 0.0)
-                    contracts_data = {
-                        "has_contracts": c_val > 0,
-                        "contracts_count": 1 if c_val > 0 else 0,
-                        "total_value_cop": c_val,
-                        "total_value_display": item.get("contract_val_display", "$0 DOP"),
-                        "top_contract_entity": item.get("contract_entity", "Estado Dominicano"),
-                        "top_contract_value_cop": c_val,
-                        "top_contract_value_display": item.get("contract_val_display", "$0 DOP"),
-                        "top_contract_object": item.get("contract_object", "Contratista adjudicado DGCP"),
-                        "intent_level": "Alto (Adjudicación DGCP Activa)" if c_val > 0 else "Estándar",
-                    }
-                elif c_code == "EC":
-                    c_val = float(item.get("contract_val_usd") or 0.0)
-                    contracts_data = {
-                        "has_contracts": c_val > 0,
-                        "contracts_count": 1 if c_val > 0 else 0,
-                        "total_value_cop": c_val,
-                        "total_value_display": item.get("contract_val_display", "$0 USD"),
-                        "top_contract_entity": item.get("contract_entity", "Estado Ecuatoriano (SERCOP)"),
-                        "top_contract_value_cop": c_val,
-                        "top_contract_value_display": item.get("contract_val_display", "$0 USD"),
-                        "top_contract_object": item.get("contract_object", "Contratista adjudicado SERCOP"),
-                        "intent_level": "Alto (Adjudicación SERCOP Activa)" if c_val > 0 else "Estándar",
-                    }
-                else:
-                    contracts_data = contracts_adapter.fetch_contracts_summary(nit)
-
-                # Trigger 2: Active Hiring Signals
-                hiring_xray = build_hiring_xray_url(company_name, target_city, country=c_code)
-
-                # Trigger 3: Regional Expansion & Satellite Need
-                reg_city = item.get("city") or target_city
-                r_m, match_badge = loc_hierarchy.get_ring_for_city(reg_city)
-                lead_ring = item.get("concentric_ring") or f"ring_{r_m}"
-                lead_match_type = item.get("fulfillment_match_type") or match_badge
-
-                if lead_match_type == "Exact City Match":
-                    if contracts_data.get("has_contracts"):
-                        expansion_flag = f"Contratista Activo en {target_city} ({c_country_name})"
-                    else:
-                        expansion_flag = f"Sede Local Principal ({reg_city})"
-                elif lead_match_type == "Metropolitan Area Match":
-                    expansion_flag = f"Área Metropolitana Conurbada ({reg_city})"
-                elif lead_match_type == "Regional Expansion Match":
-                    expansion_flag = f"Expansión Regional y Cobertura ({reg_city})"
-                else:
-                    expansion_flag = f"Cobertura Nacional en Expansión ({reg_city})"
-
-                clean_name = clean_company_name(company_name)
-                rep_name = (
-                    item.get("decision_maker_name")
-                    or item.get("nombre_representante_legal")
-                    or item.get("representante_legal")
-                    or ""
-                ).strip()
-                if not rep_name or rep_name.lower() in ("no provisto", "no definido", "s.a.s.", "gerencia", "n/a", "none"):
-                    if tier == 3:
+                    # Cross-Sector Negative Division Guard (Dynamically Enforced from PostgreSQL Taxonomy)
+                    if forbidden_divisions and cand_division in forbidden_divisions:
                         continue
-                    rep_name = "Representante Legal & Gerente General"
-                first_name = get_first_name(rep_name)
-                seg_name, rev_range, emp_range = get_segment_metrics(
-                    item.get("tama_o_entidad", "Mediana"), country=c_code
-                )
 
-                default_title = (
-                    "Representante Legal / Gerente General (SuperCias)"
-                    if c_code == "EC"
-                    else ("Titular / Representante Registrado (DGCP)" if c_code == "DO" else "Representante Legal (Firmante Estatutario)")
-                )
-                rep_title = item.get("decision_maker_title") or default_title
+                    # Cross-Sector Positive Division Guard (Dynamically Enforced from PostgreSQL Taxonomy)
+                    if allowed_divisions and cand_division not in allowed_divisions:
+                        continue
 
-                roles_to_pass: Optional[List[str]] = None
-                if target_roles:
-                    roles_to_pass = target_roles
+                    # Cross-Sector Negative Contamination Gate
+                    # Rejects candidates whose reported sector or name fundamentally belongs to an incompatible industry
+                    is_food_domain = bool(
+                        (effective_ciius and any(c.startswith(("463", "561", "10", "11")) for c in effective_ciius))
+                        or (kw_include and any(re.search(r"alimento|comida|restauran|viveres|abarrote|insumo.*restauran|catering|panader|lacteo|carnic", str(k).lower()) for k in kw_include))
+                    )
+
+                    if is_food_domain:
+                        company_raw_text = f"{company_name} {item.get('sector', '')} {ciiu_obj.description}".lower()
+                        food_contradictions = (
+                            "papeleria", "papelería", "contabilidad", "auditoria", "auditoría", "tributaria",
+                            "construccion", "construcción", "edificios", "bodegas", "obras civiles",
+                            "farmaceutic", "farmacéutic", "medicinal", "medicamento", "drogueria", "droguería",
+                            "cosmetico", "cosmético", "textil", "telas", "confeccion", "confección", "prendas de vestir", "ropa",
+                            "ferreteria", "ferretería", "metal", "metalurgic", "metalúrgic", "tornillo",
+                            "maquinaria agricola", "tractor", "repuestos de vehiculos", "autopartes",
+                            "publicidad", "agencia de medios", "software", "inmobiliaria", "vigilancia", "seguridad privada"
+                        )
+                        has_contradiction = any(c_term in company_raw_text for c_term in food_contradictions)
+                        if has_contradiction:
+                            has_positive_food = any(f_term in company_raw_text for f_term in ("alimento", "restauran", "viveres", "abarrote", "gastronom", "comida", "lacteo", "carnic", "bebida"))
+                            if not has_positive_food:
+                                continue
+
+                    is_hardware_or_av = bool(
+                        effective_ciius and any(c.startswith(("465", "263", "61")) for c in effective_ciius)
+                    )
+                    if is_hardware_or_av:
+                        cand_raw_text = f"{company_name} {item.get('sector', '')} {ciiu_obj.description}".lower()
+                        hw_contradictions = (
+                            "construccion", "construcción", "obras civiles", "concreto", "cemento", "edificios",
+                            "transporte de carga", "camiones", "vigilancia privada", "seguridad armada", "aseo y limpieza",
+                            "confeccion", "ropa", "calzado", "alimentos", "restaurante", "ganaderia"
+                        )
+                        if any(c_term in cand_raw_text for c_term in hw_contradictions):
+                            if not any(pos in cand_raw_text for pos in ("computo", "cómputo", "audio", "video", "videoconferencia", "redes", "telecom", "electroni", "electróni", "hardware", "tecnolog")):
+                                continue
+
+                    is_design_or_branding = bool(
+                        effective_ciius and any(c.startswith(("741", "731", "181", "329", "202")) for c in effective_ciius)
+                    )
+                    if is_design_or_branding:
+                        cand_raw_text = f"{company_name} {item.get('sector', '')} {ciiu_obj.description}".lower()
+                        ds_contradictions = (
+                            "construccion", "construcción", "obras civiles", "concreto", "cemento",
+                            "transporte de carga", "vigilancia privada", "seguridad privada", "clinica", "hospital",
+                            "software", "desarrollo de sistemas", "programacion", "banco", "financiera"
+                        )
+                        if any(c_term in cand_raw_text for c_term in ds_contradictions):
+                            if not any(pos in cand_raw_text for pos in ("diseno", "diseño", "branding", "publicidad", "regalo", "promocional", "pintura", "mural", "grafic", "gráfico", "impresion", "impresión")):
+                                continue
+
+                    # CIIU Specific Filtering if requested
+                    if effective_ciius and len(effective_ciius) > 0:
+                        ciiu_clean = [c.upper().strip() for c in effective_ciius]
+                        cand_ciiu = ciiu_obj.code.upper()
+                        # Enforce exact match, prefix match, or 3-digit group match (e.g. 463 for food wholesale).
+                        # Strictly prohibit 2-digit wildcards on wholesale division 46 or general consulting 70.
+                        matches_ciiu = (
+                            cand_ciiu in ciiu_clean
+                            or any(cand_ciiu.startswith(prefix) for prefix in ciiu_clean)
+                            or any(len(prefix) >= 3 and cand_ciiu[:3] == prefix[:3] for prefix in ciiu_clean)
+                            or any(cand_ciiu[:2] == prefix[:2] and prefix[:2] not in ("46", "70", "74", "82") for prefix in ciiu_clean)
+                        )
+                        if not matches_ciiu:
+                            # Reject candidates whose 2-digit division is not allowed for this active sector
+                            if allowed_divisions and cand_division and cand_division not in allowed_divisions:
+                                continue
+
+                            # Fallback ONLY if company matches substantive domain keywords (never generic commercial modifiers)
+                            from src.application.services.brief_parser_service import QUERY_STOP_WORDS
+                            valid_substantive_kws = [
+                                k.lower().strip() for k in (kw_include or [])
+                                if k.lower().strip() not in QUERY_STOP_WORDS and len(k.strip()) >= 3 and (" " in k or len(k.strip()) >= 5)
+                            ]
+                            if not valid_substantive_kws and offer_description:
+                                valid_substantive_kws = [
+                                    w.lower() for w in re.findall(r"\b[a-záéíóúñ]{4,}\b", offer_description.lower())
+                                    if w.lower() not in QUERY_STOP_WORDS
+                                ]
+                            if not valid_substantive_kws:
+                                continue
+                            if not any(kw in company_name.lower() or kw in str(item.get("sector", "")).lower() for kw in valid_substantive_kws):
+                                continue
+
+                    # Trigger 1: Public Contract Awards
+                    if c_code == "DO":
+                        c_val = float(item.get("contract_val_dop") or 0.0)
+                        contracts_data = {
+                            "has_contracts": c_val > 0,
+                            "contracts_count": 1 if c_val > 0 else 0,
+                            "total_value_cop": c_val,
+                            "total_value_display": item.get("contract_val_display", "$0 DOP"),
+                            "top_contract_entity": item.get("contract_entity", "Estado Dominicano"),
+                            "top_contract_value_cop": c_val,
+                            "top_contract_value_display": item.get("contract_val_display", "$0 DOP"),
+                            "top_contract_object": item.get("contract_object", "Contratista adjudicado DGCP"),
+                            "intent_level": "Alto (Adjudicación DGCP Activa)" if c_val > 0 else "Estándar",
+                        }
+                    elif c_code == "EC":
+                        c_val = float(item.get("contract_val_usd") or 0.0)
+                        contracts_data = {
+                            "has_contracts": c_val > 0,
+                            "contracts_count": 1 if c_val > 0 else 0,
+                            "total_value_cop": c_val,
+                            "total_value_display": item.get("contract_val_display", "$0 USD"),
+                            "top_contract_entity": item.get("contract_entity", "Estado Ecuatoriano (SERCOP)"),
+                            "top_contract_value_cop": c_val,
+                            "top_contract_value_display": item.get("contract_val_display", "$0 USD"),
+                            "top_contract_object": item.get("contract_object", "Contratista adjudicado SERCOP"),
+                            "intent_level": "Alto (Adjudicación SERCOP Activa)" if c_val > 0 else "Estándar",
+                        }
+                    else:
+                        contracts_data = contracts_adapter.fetch_contracts_summary(nit)
+
+                    # Trigger 2: Active Hiring Signals
+                    hiring_xray = build_hiring_xray_url(company_name, target_city, country=c_code)
+
+                    # Trigger 3: Regional Expansion & Satellite Need
+                    reg_city = item.get("city") or target_city
+                    r_m, match_badge = loc_hierarchy.get_ring_for_city(reg_city)
+                    lead_ring = item.get("concentric_ring") or f"ring_{r_m}"
+                    lead_match_type = item.get("fulfillment_match_type") or match_badge
+
+                    if lead_match_type == "Exact City Match":
+                        if contracts_data.get("has_contracts"):
+                            expansion_flag = f"Contratista Activo en {target_city} ({c_country_name})"
+                        else:
+                            expansion_flag = f"Sede Local Principal ({reg_city})"
+                    elif lead_match_type == "Metropolitan Area Match":
+                        expansion_flag = f"Área Metropolitana Conurbada ({reg_city})"
+                    elif lead_match_type == "Regional Expansion Match":
+                        expansion_flag = f"Expansión Regional y Cobertura ({reg_city})"
+                    else:
+                        expansion_flag = f"Cobertura Nacional en Expansión ({reg_city})"
+
+                    clean_name = clean_company_name(company_name)
+                    rep_name = (
+                        item.get("decision_maker_name")
+                        or item.get("nombre_representante_legal")
+                        or item.get("representante_legal")
+                        or ""
+                    ).strip()
+                    if not rep_name or rep_name.lower() in ("no provisto", "no definido", "s.a.s.", "gerencia", "n/a", "none"):
+                        if tier == 3:
+                            continue
+                        rep_name = "Representante Legal & Gerente General"
+                    first_name = get_first_name(rep_name)
+                    seg_name, rev_range, emp_range = get_segment_metrics(
+                        item.get("tama_o_entidad", "Mediana"), country=c_code
+                    )
+
+                    default_title = (
+                        "Representante Legal / Gerente General (SuperCias)"
+                        if c_code == "EC"
+                        else ("Titular / Representante Registrado (DGCP)" if c_code == "DO" else "Representante Legal (Firmante Estatutario)")
+                    )
+                    rep_title = item.get("decision_maker_title") or default_title
+
+                    roles_to_pass: Optional[List[str]] = None
+                    if target_roles:
+                        roles_to_pass = target_roles
+                    else:
+                        cfg_roles = target_cfg.get("roles")
+                        if isinstance(cfg_roles, list):
+                            roles_to_pass = [str(r) for r in cfg_roles]
+                        elif isinstance(cfg_roles, str):
+                            roles_to_pass = [cfg_roles]
+
+                    targeted_xray = build_targeted_linkedin_xray_url(
+                        company_name=company_name,
+                        rep_name=rep_name,
+                        campaign_id=campaign_id,
+                        country=c_code,
+                        target_roles=roles_to_pass,
+                    )
+
+                    targeted_persona = (
+                        roles_to_pass[0]
+                        if roles_to_pass
+                        else "Dirección General / Gerencia General"
+                    )
+
+                    lead_record = {
+                        "company_name": company_name,
+                        "clean_name": clean_name,
+                        "first_name": first_name,
+                        "nit": nit,
+                        "tax_id": nit,
+                        "tax_id_type": c_tax_type,
+                        "country": c_code,
+                        "country_name": c_country_name,
+                        "currency": c_currency,
+                        "city": item.get("city") or target_city,
+                        "department": item.get("department") or c_region,
+                        "concentric_ring": lead_ring,
+                        "fulfillment_match_type": lead_match_type,
+                        "fulfillment_city": reg_city,
+                        "territory": territory_key,
+                        "address": item.get("address", ""),
+                        "ciiu": ciiu_obj,
+                        "ciiu_code": ciiu_obj.code,
+                        "segment_name": seg_name,
+                        "revenue_bracket": rev_range,
+                        "employees_bracket": emp_range,
+                        "website_url": audited_url,
+                        "website_audit_status": "ONLINE_ACTIVE_HTTP200" if is_active_web else "OFFLINE_STATUTORY_ACTIVE",
+                        "website_audit_note": audit_note,
+                        "decision_maker_name": rep_name,
+                        "decision_maker_title": rep_title,
+                        "decision_maker_category": default_title,
+                        "registered_contact_name": rep_name,
+                        "registered_contact_title": rep_title,
+                        "targeted_campaign_persona": targeted_persona,
+                        "email": email,
+                        "phone": phone_info.get("formatted") or phone,
+                        "raw_phone": phone,
+                        "phone_line_type": phone_info.get("line_type", "Línea Corporativa"),
+                        "is_mobile": phone_info.get("is_mobile", False),
+                        "whatsapp_url": phone_info.get("whatsapp_url", ""),
+                        "whatsapp_display": phone_info.get("whatsapp_display", ""),
+                        "mx_host": mx_host,
+                        "linkedin_xray_url": targeted_xray,
+                        "contracts_data": contracts_data,
+                        "hiring_xray_url": hiring_xray,
+                        "expansion_flag": expansion_flag,
+                        "is_cached_statutory": item.get("is_cached_statutory", False),
+                        "additional_emails": item.get("additional_emails", []),
+                        "additional_phones": item.get("additional_phones", []),
+                        "sales_emails": item.get("sales_emails", []),
+                        "procurement_emails": item.get("procurement_emails", []),
+                        "whatsapp_number": item.get("whatsapp", ""),
+                        "contact_source": item.get("contact_source", "Official Commercial Registry"),
+                        "sector": item.get("sector") or ciiu_obj.sector_macro,
+                        "declared_activity": item.get("declared_activity") or item.get("economic_activity") or item.get("contract_object") or "",
+                        "contract_object": item.get("contract_object") or contracts_data.get("top_contract_object") or "",
+                        "site_title": item.get("site_title", ""),
+                        "meta_description": item.get("meta_description", ""),
+                        "h1_headings": item.get("h1_headings", ""),
+                        "website_business_snippet": item.get("website_business_snippet", ""),
+                        "business_summary": item.get("business_summary", ""),
+                    }
+
+                    round_deliverable.append(lead_record)
+                return round_deliverable
+
+            # ------------------------------------------------------------------
+            # CLOSED-LOOP BOUNDED BACKFILL + RELEVANCE REVIEW + AUTO-LEARNING
+            # Runs strictly BEFORE ranking, CSV/XLSX/PDF export, teaser & ledger.
+            # ------------------------------------------------------------------
+            seen_territory_tax_ids: Set[str] = set()
+            learned_negatives: List[str] = list(kw_exclude or [])
+            territory_eval_cap = min(max(t_quota * rel_eval_mult, 40), rel_eval_abs_cap)
+            territory_evaluated = 0
+            consecutive_empty_rounds = 0
+            round_num = 1
+            current_round_items: List[Dict[str, Any]] = list(raw_candidates)
+
+            sql_lakehouse = self.order_repository
+            if sql_lakehouse is None and not is_mock_harvester:
+                try:
+                    from src.adapters.db.sql_order_adapter import SqlOrderAdapter
+                    sql_lakehouse = SqlOrderAdapter()
+                except Exception:
+                    sql_lakehouse = None
+
+            rubric_must_be = (reviewer_rubric or {}).get("must_be") or list(kw_include or [])
+            rubric_must_not_be = list((reviewer_rubric or {}).get("must_not_be") or [])
+            for neg_k in learned_negatives:
+                if neg_k and neg_k not in rubric_must_not_be:
+                    rubric_must_not_be.append(neg_k)
+
+            while territory_selected < t_quota and len(all_selected) < limit and round_num <= rel_max_rounds:
+                shortfall = min(t_quota - territory_selected, limit - len(all_selected))
+                if shortfall <= 0:
+                    relevance_audit["termination_reason"] = "QUOTA_FILLED"
+                    break
+                if territory_evaluated >= territory_eval_cap:
+                    relevance_audit["termination_reason"] = "EVAL_CAP_REACHED"
+                    break
+                if relevance_audit["llm_calls"] >= rel_max_llm_calls:
+                    relevance_audit["termination_reason"] = "LLM_BUDGET_CAP_REACHED"
+                    break
+
+                # 1. Deduplicate against seen tax IDs in this territory
+                unseen_items: List[Dict[str, Any]] = []
+                unseen_norm_ids: List[str] = []
+                for cand in current_round_items:
+                    raw_id = cand.get("nit") or cand.get("rnc") or cand.get("ruc") or cand.get("tax_id") or ""
+                    norm_id = re.sub(r"\D", "", str(raw_id)) or str(raw_id).strip()
+                    if not norm_id or norm_id in seen_territory_tax_ids:
+                        continue
+                    seen_territory_tax_ids.add(norm_id)
+                    unseen_items.append(cand)
+                    unseen_norm_ids.append(norm_id)
+
+                if not unseen_items:
+                    relevance_audit["termination_reason"] = "UNIVERSE_EXHAUSTED"
+                    break
+
+                # 2. $0-Token Lakehouse Semantic Pre-Filter
+                cached_profiles: Dict[str, Dict[str, Any]] = {}
+                if sql_lakehouse and hasattr(sql_lakehouse, "get_companies_semantic_profiles") and unseen_norm_ids:
+                    try:
+                        cached_profiles = sql_lakehouse.get_companies_semantic_profiles(c_code, unseen_norm_ids)
+                    except Exception:
+                        cached_profiles = {}
+
+                prefiltered_items: List[Dict[str, Any]] = []
+                target_ciiu_4 = {c.strip().zfill(4) for c in (effective_ciius or []) if c}
+                target_ciiu_2 = {c[:2] for c in target_ciiu_4 if len(c) >= 2}
+                neg_check_terms = [str(t).strip().lower() for t in (rubric_must_not_be + learned_negatives) if t and len(str(t).strip()) >= 3]
+                pos_check_terms = [str(t).strip().lower() for t in rubric_must_be if t and len(str(t).strip()) >= 3]
+
+                for cand, norm_id in zip(unseen_items, unseen_norm_ids):
+                    prof = cached_profiles.get(norm_id)
+                    if prof:
+                        if prof.get("business_summary") and not cand.get("business_summary"):
+                            cand["business_summary"] = prof["business_summary"]
+                        if prof.get("primary_ciiu") and prof.get("semantic_verified_at"):
+                            v_ciiu = str(prof["primary_ciiu"]).strip().zfill(4)
+                            v_div = v_ciiu[:2]
+                            v_summary = (prof.get("business_summary") or "").lower()
+                            is_forbidden_div = bool(forbidden_divisions and v_div in forbidden_divisions)
+                            is_ciiu_mismatch = bool(
+                                target_ciiu_4
+                                and v_ciiu not in target_ciiu_4
+                                and v_div not in target_ciiu_2
+                                and v_ciiu not in ("4690", "7020")
+                            )
+                            is_neg_summary = bool(
+                                neg_check_terms
+                                and any(nt in v_summary for nt in neg_check_terms)
+                                and not any(pt in v_summary for pt in pos_check_terms)
+                            )
+                            if is_forbidden_div or (is_ciiu_mismatch and is_neg_summary) or is_neg_summary:
+                                relevance_audit["lakehouse_prefiltered_count"] += 1
+                                continue
+                            cand["ciiu_code"] = v_ciiu
+                    prefiltered_items.append(cand)
+
+                if not prefiltered_items:
+                    consecutive_empty_rounds += 1
                 else:
-                    cfg_roles = target_cfg.get("roles")
-                    if isinstance(cfg_roles, list):
-                        roles_to_pass = [str(r) for r in cfg_roles]
-                    elif isinstance(cfg_roles, str):
-                        roles_to_pass = [cfg_roles]
+                    relevance_audit["rounds_executed"] += 1
+                    try:
+                        web_auditor.batch_audit_and_extract(prefiltered_items, max_workers=8)
+                    except Exception as b_err:
+                        print(f"[GenerateProspects] Batch website audit warning: {b_err}")
 
-                targeted_xray = build_targeted_linkedin_xray_url(
-                    company_name=company_name,
-                    rep_name=rep_name,
-                    campaign_id=campaign_id,
-                    country=c_code,
-                    target_roles=roles_to_pass,
-                )
+                    max_collect_this_round = min(
+                        max(int(shortfall * rel_oversample), shortfall + 5),
+                        max(1, territory_eval_cap - territory_evaluated),
+                    )
+                    round_deliverable = _run_deliverability_pass(prefiltered_items, max_collect=max_collect_this_round)
+                    territory_evaluated += len(round_deliverable)
 
-                targeted_persona = (
-                    roles_to_pass[0]
-                    if roles_to_pass
-                    else "Dirección General / Gerencia General"
-                )
+                    if not round_deliverable:
+                        consecutive_empty_rounds += 1
+                    else:
+                        # 3. Evidence-Rich Relevance Review Gate
+                        review_res = self.relevance_reviewer.review_batch(
+                            candidates=round_deliverable,
+                            query=effective_query_text,
+                            directionality=directionality,
+                            target_ciiu_codes=effective_ciius or [],
+                            keywords_include=kw_include or [],
+                            keywords_exclude=learned_negatives,
+                            reviewer_rubric={"must_be": rubric_must_be, "must_not_be": rubric_must_not_be},
+                            min_confidence=rel_min_confidence,
+                            borderline_low=hitl_borderline_low,
+                            require_evidence=rel_require_evidence and tier >= 2,
+                            max_llm_calls=rel_max_llm_calls,
+                            calls_used_so_far=relevance_audit["llm_calls"],
+                        )
 
-                lead_record = {
-                    "company_name": company_name,
-                    "clean_name": clean_name,
-                    "first_name": first_name,
-                    "nit": nit,
-                    "tax_id": nit,
-                    "tax_id_type": c_tax_type,
-                    "country": c_code,
-                    "country_name": c_country_name,
-                    "currency": c_currency,
-                    "city": item.get("city") or target_city,
-                    "department": item.get("department") or c_region,
-                    "concentric_ring": lead_ring,
-                    "fulfillment_match_type": lead_match_type,
-                    "fulfillment_city": reg_city,
-                    "territory": territory_key,
-                    "address": item.get("address", ""),
-                    "ciiu": ciiu_obj,
-                    "ciiu_code": ciiu_obj.code,
-                    "segment_name": seg_name,
-                    "revenue_bracket": rev_range,
-                    "employees_bracket": emp_range,
-                    "website_url": audited_url,
-                    "website_audit_status": "ONLINE_ACTIVE_HTTP200" if is_active_web else "OFFLINE_STATUTORY_ACTIVE",
-                    "website_audit_note": audit_note,
-                    "decision_maker_name": rep_name,
-                    "decision_maker_title": rep_title,
-                    "decision_maker_category": default_title,
-                    "registered_contact_name": rep_name,
-                    "registered_contact_title": rep_title,
-                    "targeted_campaign_persona": targeted_persona,
-                    "email": email,
-                    "phone": phone_info.get("formatted") or phone,
-                    "raw_phone": phone,
-                    "phone_line_type": phone_info.get("line_type", "Línea Corporativa"),
-                    "is_mobile": phone_info.get("is_mobile", False),
-                    "whatsapp_url": phone_info.get("whatsapp_url", ""),
-                    "whatsapp_display": phone_info.get("whatsapp_display", ""),
-                    "mx_host": mx_host,
-                    "linkedin_xray_url": targeted_xray,
-                    "contracts_data": contracts_data,
-                    "hiring_xray_url": hiring_xray,
-                    "expansion_flag": expansion_flag,
-                    "is_cached_statutory": item.get("is_cached_statutory", False),
-                    "additional_emails": item.get("additional_emails", []),
-                    "additional_phones": item.get("additional_phones", []),
-                    "sales_emails": item.get("sales_emails", []),
-                    "procurement_emails": item.get("procurement_emails", []),
-                    "whatsapp_number": item.get("whatsapp", ""),
-                    "contact_source": item.get("contact_source", "Official Commercial Registry"),
-                }
+                        stats = review_res.get("stats") or {}
+                        relevance_audit["llm_calls"] += int(stats.get("calls", 0))
+                        relevance_audit["llm_cost_cop"] = round(
+                            relevance_audit["llm_cost_cop"] + float(stats.get("cost_cop", 0.0)), 4
+                        )
+                        if review_res.get("used_fallback"):
+                            relevance_audit["used_fallback"] = True
 
-                all_selected.append(lead_record)
-                territory_selected += 1
-                territory_fulfillment[territory_key]["delivered_count"] = territory_selected
+                        verdicts = review_res.get("verdicts") or []
+                        relevance_audit["total_reviewed"] += len(verdicts)
+                        accepted_batch = review_res.get("accepted") or []
+                        rejected_batch = review_res.get("rejected") or []
+                        borderline_batch = review_res.get("borderline") or []
+
+                        # 4. Non-Destructive Lakehouse Auto-Learning (ALL evaluated companies: kept OR rejected)
+                        if sql_lakehouse and hasattr(sql_lakehouse, "update_company_semantic_profile"):
+                            for v in verdicts:
+                                v_tax = v.get("tax_id")
+                                if v_tax and (v.get("actual_ciiu") or v.get("business_summary")):
+                                    sql_lakehouse.update_company_semantic_profile(
+                                        country=c_code,
+                                        tax_id=str(v_tax),
+                                        primary_ciiu=v.get("actual_ciiu") or None,
+                                        macrosector=v.get("actual_sector") or None,
+                                        business_summary=v.get("business_summary") or None,
+                                        semantic_confidence=round(float(v.get("confidence", 0)) / 100.0, 2),
+                                        company_name=v.get("company_name") or None,
+                                        city=target_city,
+                                        website_url=v.get("website_url") or None,
+                                    )
+
+                        # Record rejections & borderline candidates for observability & HITL
+                        for r_cand in rejected_batch:
+                            rv = r_cand.get("_relevance_verdict") or {}
+                            sec_lbl = rv.get("actual_sector") or "Sector no coincidente"
+                            relevance_audit["rejection_reasons_by_sector"][sec_lbl] = (
+                                relevance_audit["rejection_reasons_by_sector"].get(sec_lbl, 0) + 1
+                            )
+                            if len(relevance_audit["rejected_samples"]) < 25:
+                                relevance_audit["rejected_samples"].append({
+                                    "tax_id": rv.get("tax_id", ""),
+                                    "company_name": rv.get("company_name", ""),
+                                    "website_url": rv.get("website_url", ""),
+                                    "confidence": rv.get("confidence", 0),
+                                    "actual_ciiu": rv.get("actual_ciiu", ""),
+                                    "actual_sector": sec_lbl,
+                                    "reason": rv.get("reason", ""),
+                                })
+                        for b_cand in borderline_batch:
+                            bv = b_cand.get("_relevance_verdict") or {}
+                            if len(relevance_audit["borderline_candidates"]) < 15:
+                                relevance_audit["borderline_candidates"].append({
+                                    "tax_id": bv.get("tax_id", ""),
+                                    "company_name": bv.get("company_name", ""),
+                                    "website_url": bv.get("website_url", ""),
+                                    "site_title": b_cand.get("site_title", ""),
+                                    "confidence": bv.get("confidence", 0),
+                                    "actual_ciiu": bv.get("actual_ciiu", ""),
+                                    "actual_sector": bv.get("actual_sector", ""),
+                                    "reason": bv.get("reason", ""),
+                                })
+
+                        # Feed systemic negative terms into subsequent rounds
+                        for neg_term in (review_res.get("systemic_negative_terms") or []):
+                            if neg_term not in learned_negatives:
+                                learned_negatives.append(neg_term)
+                            if neg_term not in relevance_audit["proposed_negative_terms"]:
+                                relevance_audit["proposed_negative_terms"].append(neg_term)
+
+                        # Accept only verified leads up to remaining shortfall
+                        newly_accepted = 0
+                        for acc in accepted_batch:
+                            if territory_selected >= t_quota or len(all_selected) >= limit:
+                                break
+                            all_selected.append(acc)
+                            territory_selected += 1
+                            newly_accepted += 1
+                            territory_fulfillment[territory_key]["delivered_count"] = territory_selected
+
+                        relevance_audit["total_accepted"] += newly_accepted
+                        relevance_audit["total_rejected"] += len(rejected_batch)
+                        consecutive_empty_rounds = 0 if newly_accepted > 0 else (consecutive_empty_rounds + 1)
+
+                # 5. Check exit conditions before triggering next backfill round
+                if territory_selected >= t_quota or len(all_selected) >= limit:
+                    relevance_audit["termination_reason"] = "QUOTA_FILLED"
+                    break
+                if round_num >= rel_max_rounds:
+                    relevance_audit["termination_reason"] = "MAX_ROUNDS_REACHED"
+                    break
+                if consecutive_empty_rounds >= rel_max_empty_rounds:
+                    relevance_audit["termination_reason"] = "CONSECUTIVE_EMPTY_ROUNDS"
+                    break
+                if territory_evaluated >= territory_eval_cap:
+                    relevance_audit["termination_reason"] = "EVAL_CAP_REACHED"
+                    break
+
+                # 6. Harvest fresh unseen backfill batch for Round N+1
+                round_num += 1
+                next_round_items: List[Dict[str, Any]] = []
+                t_backfill_start = time.time()
+                try:
+                    if is_mock_harvester:
+                        extra = self._invoke_harvester_paginated(
+                            harvester, harvester_kwargs, c_code, round_num, seen_territory_tax_ids, learned_negatives
+                        )
+                        for lc in (extra or []):
+                            cid = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
+                            norm_c = re.sub(r"\D", "", str(cid or "")) or str(cid or "").strip()
+                            if norm_c and norm_c not in seen_territory_tax_ids:
+                                lc.setdefault("city", target_city)
+                                next_round_items.append(lc)
+                    else:
+                        for r_idx, r_cities in allowed_rings:
+                            for c_ring in r_cities:
+                                city_kw = dict(harvester_kwargs)
+                                city_kw["city"] = c_ring
+                                extra = self._invoke_harvester_paginated(
+                                    harvester, city_kw, c_code, round_num, seen_territory_tax_ids, learned_negatives
+                                )
+                                for lc in (extra or []):
+                                    cid = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
+                                    norm_c = re.sub(r"\D", "", str(cid or "")) or str(cid or "").strip()
+                                    if norm_c and norm_c not in seen_territory_tax_ids and not any(
+                                        (re.sub(r"\D", "", str(x.get("nit") or x.get("rnc") or "")) or "") == norm_c
+                                        for x in next_round_items
+                                    ):
+                                        cand_city = lc.get("city") or c_ring
+                                        r_m, badge = loc_hierarchy.get_ring_for_city(cand_city)
+                                        lc.setdefault("concentric_ring", f"ring_{r_m}")
+                                        lc.setdefault("fulfillment_match_type", badge)
+                                        if not lc.get("city"):
+                                            lc["city"] = cand_city
+                                        next_round_items.append(lc)
+                                if len(next_round_items) >= max(t_quota * 3, 60):
+                                    break
+                            if len(next_round_items) >= max(t_quota * 3, 60):
+                                break
+                except Exception as bf_err:
+                    print(f"[GenerateProspects] Backfill Round {round_num} harvest note: {bf_err}")
+
+                harvest_time_total += time.time() - t_backfill_start
+                if not next_round_items:
+                    relevance_audit["termination_reason"] = "UNIVERSE_EXHAUSTED"
+                    break
+                print(f"   [Backfill Round {round_num}] Fetched {len(next_round_items)} fresh unseen candidates for {target_city}...")
+                current_round_items = next_round_items
 
             verify_time_total += time.time() - t_verif_city_start
             base_ring_tags = [f"ring_{r[0]}" for r in loc_hierarchy.get_rings_for_scope(order_scope)]
@@ -1742,6 +2132,7 @@ class GenerateProspectsUseCase:
                 "total_qualified": 0,
                 "leads": [],
                 "sample_teaser": [],
+                "relevance_audit": relevance_audit,
                 "metrics": {
                     "total_elapsed_seconds": round(total_elapsed, 2),
                     "harvest_seconds": round(harvest_time_total, 2),
@@ -1752,6 +2143,7 @@ class GenerateProspectsUseCase:
                     "qualification_rate_percent": 0.0,
                     "average_speed_per_lead": 0.0,
                     "throughput_leads_per_minute": 0.0,
+                    "relevance_audit": relevance_audit,
                 }
             }
 
@@ -2449,6 +2841,7 @@ class GenerateProspectsUseCase:
             "total_qualified": qualified_count,
             "leads": all_selected,
             "sample_teaser": teaser_list,
+            "relevance_audit": relevance_audit,
             "metrics": {
                 "total_elapsed_seconds": round(total_elapsed, 2),
                 "harvest_seconds": round(harvest_time_total, 2),
@@ -2459,6 +2852,7 @@ class GenerateProspectsUseCase:
                 "qualification_rate_percent": round(qual_rate, 1),
                 "average_speed_per_lead": round(avg_speed, 2),
                 "throughput_leads_per_minute": round(throughput_cpm, 1),
+                "relevance_audit": relevance_audit,
             }
         }
 

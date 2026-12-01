@@ -22,21 +22,26 @@ class DgcpDrAdapter:
 
     BASE_URL = "https://datosabiertos.dgcp.gob.do/api-dgcp/v1"
 
-    # UN ISIC Rev. 4 to DGCP Procurement Rubros Mapping
+    # UN ISIC Rev. 4 (4-digit specific + 2-digit fallback) to DGCP Procurement Rubros Mapping
+    # Strictly concrete industry/product nouns — NEVER generic procurement verbs like "suministro" or "equipos"
     DGCP_RUBROS_MAP: Dict[str, List[str]] = {
-        "62": ["software", "tecnologia", "sistemas", "informática", "desarrollo"],
-        "63": ["hosting", "datos", "servidores", "cloud"],
+        "62": ["software", "tecnologia", "sistemas", "informática", "desarrollo de software"],
+        "63": ["hosting", "servidores", "cloud", "centro de datos"],
         "85": ["educacion", "capacitacion", "colegio", "escuela", "carnet"],
-        "31": ["muebles", "sillas", "silleria", "mobiliario", "lockers", "casilleros", "estanteria", "gabinetes", "archivos"],
-        "25": ["lockers", "casilleros", "estanteria", "metalicos", "estructuras metalicas", "gabinetes"],
+        "31": ["muebles", "sillas", "silleria", "mobiliario", "lockers", "casilleros", "estanteria", "gabinetes", "archivadores"],
+        "25": ["lockers", "casilleros", "estanteria", "muebles metalicos", "estructuras metalicas", "gabinetes"],
         "95": ["reparacion", "mantenimiento", "tapiceria"],
-        "81": ["limpieza", "facility", "mantenimiento locativo", "seguridad"],
+        "81": ["limpieza", "facility", "mantenimiento locativo", "seguridad privada"],
         "49": ["transporte", "carga", "fletes", "camiones"],
-        "86": ["salud", "medico", "hospital", "clinica", "dispositivos"],
+        "86": ["salud", "medico", "hospital", "clinica", "dispositivos medicos"],
         "69": ["legal", "abogados", "juridico", "contabilidad", "auditoria"],
         "70": ["consultoria", "gestion empresarial", "estrategia"],
         "41": ["construccion", "obras civiles", "edificaciones"],
-        "46": ["distribucion", "suministro", "mayorista", "mobiliario", "equipos"],
+        "4644": ["muebles", "mobiliario", "lockers", "casilleros", "enseres domesticos"],
+        "4651": ["computadores", "servidores", "hardware", "software", "perifericos"],
+        "4652": ["audiovisuales", "videoconferencia", "telecomunicaciones", "electronica"],
+        "4663": ["ferreteria", "cemento", "materiales de construccion", "acero", "pinturas"],
+        "4631": ["alimentos", "bebidas", "viveres", "abarrotes"],
     }
 
     def __init__(self, api_key: Optional[str] = None, timeout: int = 10):
@@ -106,23 +111,52 @@ class DgcpDrAdapter:
         exclude_keywords: Optional[List[str]] = None,
         ciiu_codes: Optional[List[str]] = None,
         sectors: Optional[List[str]] = None,
+        start_page: int = 1,
+        exclude_tax_ids: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """
         Fetches active commercial vendors from DGCP contracts and suppliers.
         Pairs contract awards (Trigger 1) with verified contact details.
-        Supports positive and negative sector keyword filtering, DGCP Rubro mapping, and multi-page harvesting.
+        Supports positive and negative sector keyword filtering, DGCP Rubro mapping,
+        and multi-page backfill harvesting.
         """
         candidates: List[Dict[str, Any]] = []
         seen_rpes = set()
+        excluded_ids = {
+            re.sub(r"\D", "", str(x)) or str(x).strip()
+            for x in (exclude_tax_ids or [])
+            if x
+        }
         total_raw_contracts = 0
 
-        # Expand search terms using DGCP Rubro taxonomy mapping
-        expanded_keywords = list(include_keywords or [])
+        try:
+            from src.application.services.brief_parser_service import QUERY_STOP_WORDS
+        except ImportError:
+            QUERY_STOP_WORDS = set()
+
+        # Sanitize and expand search terms using concrete DGCP Rubro taxonomy mapping
+        expanded_keywords: List[str] = []
+        for kw in (include_keywords or []):
+            clean_kw = kw.strip().lower()
+            if not clean_kw:
+                continue
+            if " " in clean_kw:
+                if clean_kw not in expanded_keywords:
+                    expanded_keywords.append(clean_kw)
+                for part in clean_kw.split():
+                    if len(part) >= 4 and part not in QUERY_STOP_WORDS and part not in expanded_keywords:
+                        expanded_keywords.append(part)
+            elif len(clean_kw) >= 3 and clean_kw not in QUERY_STOP_WORDS and clean_kw not in expanded_keywords:
+                expanded_keywords.append(clean_kw)
+
         if ciiu_codes:
             for code in ciiu_codes:
-                prefix = code[:2]
-                if prefix in self.DGCP_RUBROS_MAP:
-                    expanded_keywords.extend(self.DGCP_RUBROS_MAP[prefix])
+                clean_code = code.strip()
+                mapped = self.DGCP_RUBROS_MAP.get(clean_code) or self.DGCP_RUBROS_MAP.get(clean_code[:2])
+                if mapped:
+                    for term in mapped:
+                        if term not in expanded_keywords:
+                            expanded_keywords.append(term)
 
         # Fast statutory fallback for automated tests (avoids multi-minute external network timeouts)
         is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
@@ -136,9 +170,11 @@ class DgcpDrAdapter:
             )[:limit]
 
         # Scale scan depth: Scan more pages if specific keywords are requested
-        max_pages = min(5, max(3, (limit // 10) + 3) if expanded_keywords else max(1, (limit // 30) + 1))
+        pages_to_scan = min(5, max(3, (limit // 10) + 3) if expanded_keywords else max(1, (limit // 30) + 1))
+        first_page = max(1, start_page or 1)
+        last_page = first_page + pages_to_scan - 1
 
-        for page in range(1, max_pages + 1):
+        for page in range(first_page, last_page + 1):
             if len(candidates) >= limit:
                 break
 
@@ -169,10 +205,10 @@ class DgcpDrAdapter:
 
                 # Negative Keyword Exclusion Gate
                 if exclude_keywords:
-                    if any(bad.lower() in c_text for bad in exclude_keywords):
+                    if any(bad.lower() in c_text for bad in exclude_keywords if bad):
                         continue
 
-                # Positive Keyword Target Gate (with DGCP Rubro broadening)
+                # Positive Keyword Target Gate (with concrete DGCP Rubro nouns only)
                 if expanded_keywords:
                     if not any(good.lower() in c_text for good in expanded_keywords):
                         continue
@@ -187,6 +223,9 @@ class DgcpDrAdapter:
 
                 company_name = (prov.get("razon_social") or c.get("razon_social") or "").strip()
                 rnc = (prov.get("numero_documento") or "").strip()
+                clean_rnc = re.sub(r"\D", "", rnc) or rnc
+                if excluded_ids and (clean_rnc in excluded_ids or rnc in excluded_ids):
+                    continue
                 rep_name = (prov.get("contacto") or "").strip()
                 rep_title = (prov.get("posicion_contacto") or "Gerente General / Director").strip()
 
@@ -250,6 +289,8 @@ class DgcpDrAdapter:
                     "rpe": rpe,
                     "company_name": company_name,
                     "sector": c_desc if c_desc else "Servicios Empresariales & Comerciales",
+                    "declared_activity": c_desc if c_desc else "",
+                    "economic_activity": c_desc if c_desc else "",
                     "city": "Santo Domingo" if "Distrito" in provincia or "Nacional" in provincia else provincia,
                     "province": provincia,
                     "address": address,

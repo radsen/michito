@@ -95,10 +95,24 @@ def prewarm_cache(
         if not candidates:
             continue
 
-        # 2. Enrich website contacts concurrently
+        # 2. Enrich website contacts & business evidence concurrently
         print(f"   Auditing websites and extracting direct contacts (workers={max_audit_workers})...")
         try:
-            web_auditor.batch_audit_and_extract(candidates, max_workers=max_audit_workers)
+            audit_map = web_auditor.batch_audit_and_extract(candidates, max_workers=max_audit_workers)
+            for cand in candidates:
+                raw_u = cand.get("website") or cand.get("website_url") or ""
+                if not raw_u and cand.get("email") and "@" in cand["email"]:
+                    dom = cand["email"].split("@")[1].strip().lower()
+                    if not any(pub in dom for pub in ("gmail.com", "hotmail.com", "yahoo.com", "outlook.com")):
+                        raw_u = f"https://www.{dom}"
+                if raw_u and raw_u in audit_map:
+                    is_ok, final_u, _note, ext_contacts = audit_map[raw_u]
+                    if is_ok and final_u:
+                        cand["website_url"] = final_u
+                        cand["website_audit_status"] = "ONLINE_ACTIVE_HTTP200"
+                    ev = (ext_contacts or {}).get("business_evidence") or {}
+                    if ev.get("business_summary") and not cand.get("business_summary"):
+                        cand["business_summary"] = ev["business_summary"]
         except Exception as e_audit:
             print(f"   [Warning] Batch website audit note: {e_audit}")
 

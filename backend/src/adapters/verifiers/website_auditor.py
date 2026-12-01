@@ -45,7 +45,67 @@ class WebsiteAuditor:
         self.ssl_context.verify_mode = ssl.CERT_NONE
         self._cache: dict = {}
         self._contacts_cache: dict = {}
+        self._evidence_cache: dict = {}
         self.last_extracted_contacts: Dict[str, Any] = {}
+        self.last_extracted_evidence: Dict[str, str] = {}
+
+    @staticmethod
+    def extract_business_evidence_from_html(raw_html: str) -> Dict[str, str]:
+        """
+        Extracts clean business evidence (<title>, <meta description>, <h1> headings,
+        and a ~400-char visible body snippet) from already-downloaded HTML at zero extra HTTP cost.
+        """
+        evidence = {
+            "site_title": "",
+            "meta_description": "",
+            "h1_headings": "",
+            "business_snippet": "",
+            "business_summary": "",
+        }
+        if not raw_html:
+            return evidence
+
+        import html as html_lib
+
+        # 1. Title
+        m_title = re.search(r"<title[^>]*>(.*?)</title>", raw_html, flags=re.IGNORECASE | re.DOTALL)
+        if m_title:
+            evidence["site_title"] = re.sub(r"\s+", " ", html_lib.unescape(m_title.group(1))).strip()[:140]
+
+        # 2. Meta description / og:description
+        m_meta = re.search(
+            r'<meta[^>]+(?:name=["\']description["\']|property=["\']og:description["\'])[^>]+content=["\'](.*?)["\']',
+            raw_html,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if not m_meta:
+            m_meta = re.search(
+                r'<meta[^>]+content=["\'](.*?)["\'][^>]+(?:name=["\']description["\']|property=["\']og:description["\'])',
+                raw_html,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+        if m_meta:
+            evidence["meta_description"] = re.sub(r"\s+", " ", html_lib.unescape(m_meta.group(1))).strip()[:260]
+
+        # 3. H1 headings (up to 3)
+        h1s = re.findall(r"<h1[^>]*>(.*?)</h1>", raw_html, flags=re.IGNORECASE | re.DOTALL)
+        clean_h1s = []
+        for h in h1s[:3]:
+            txt = re.sub(r"<[^>]+>", " ", h)
+            txt = re.sub(r"\s+", " ", html_lib.unescape(txt)).strip()
+            if txt and len(txt) >= 3:
+                clean_h1s.append(txt[:100])
+        evidence["h1_headings"] = " | ".join(clean_h1s)[:220]
+
+        # 4. Visible body text snippet (strip scripts, styles, nav, footer boilerplate)
+        cleaned = re.sub(r"<(script|style|noscript|svg|iframe)[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
+        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+        cleaned = re.sub(r"\s+", " ", html_lib.unescape(cleaned)).strip()
+        evidence["business_snippet"] = cleaned[:400]
+
+        parts = [p for p in (evidence["site_title"], evidence["meta_description"], evidence["h1_headings"]) if p]
+        evidence["business_summary"] = " — ".join(parts)[:420] if parts else evidence["business_snippet"][:300]
+        return evidence
 
     @staticmethod
     def extract_contacts_from_html(html: str, target_domain: str = "", country_hint: str = "CO") -> Dict[str, Any]:
@@ -245,6 +305,10 @@ class WebsiteAuditor:
 
         cache_key = f"{raw_url.strip().lower()}:{company_name.lower().strip()}"
         if cache_key in self._cache:
+            if cache_key in self._contacts_cache:
+                self.last_extracted_contacts = self._contacts_cache[cache_key]
+            if cache_key in self._evidence_cache:
+                self.last_extracted_evidence = self._evidence_cache[cache_key]
             return self._cache[cache_key]
 
         url = raw_url.strip()
@@ -281,12 +345,17 @@ class WebsiteAuditor:
                     return res
 
                 html_bytes = resp.read(35000)
-                html = html_bytes.decode("utf-8", errors="ignore").lower()
+                raw_html = html_bytes.decode("utf-8", errors="ignore")
+                html = raw_html.lower()
 
-                # Extract corporate contacts from HTML stream
+                # Extract corporate contacts & semantic business evidence from HTML stream (0 extra HTTP calls)
                 contacts = self.extract_contacts_from_html(html, target_domain=final_domain)
+                evidence = self.extract_business_evidence_from_html(raw_html)
+                contacts["business_evidence"] = evidence
                 self.last_extracted_contacts = contacts
+                self.last_extracted_evidence = evidence
                 self._contacts_cache[cache_key] = contacts
+                self._evidence_cache[cache_key] = evidence
 
                 # Check redirect to login/webmail portal
                 if any(p in final_url.lower() for p in ("/login", "/webmail", ":2096", ":2083", "/cpanel")):

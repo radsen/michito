@@ -32,6 +32,9 @@ from src.adapters.db.models import (
     ContactChannelModel,
     CompanyChannelLinkModel,
     IndividualChannelLinkModel,
+    SystemSettingModel,
+    HitlReviewItemModel,
+    TaxonomyExclusionRuleModel,
 )
 from src.adapters.partners.partner_registry import PartnerRegistry
 import re
@@ -199,6 +202,15 @@ class SqlOrderAdapter:
                 if "referral_partner" not in client_columns:
                     with self.engine.begin() as conn:
                         conn.execute(text("ALTER TABLE clients ADD COLUMN referral_partner VARCHAR(64) DEFAULT 'direct'"))
+            if "companies" in table_names:
+                comp_columns = [c["name"] for c in inspector.get_columns("companies")]
+                with self.engine.begin() as conn:
+                    if "business_summary" not in comp_columns:
+                        conn.execute(text("ALTER TABLE companies ADD COLUMN business_summary TEXT NULL"))
+                    if "semantic_confidence" not in comp_columns:
+                        conn.execute(text("ALTER TABLE companies ADD COLUMN semantic_confidence FLOAT NULL"))
+                    if "semantic_verified_at" not in comp_columns:
+                        conn.execute(text("ALTER TABLE companies ADD COLUMN semantic_verified_at TIMESTAMP NULL"))
         except Exception:
             pass
 
@@ -1026,6 +1038,9 @@ class SqlOrderAdapter:
                         "phone": direct_phone,
                         "is_mobile": is_mobile,
                         "mx_host": direct_mx or None,
+                        "business_summary": getattr(comp, "business_summary", None) or "",
+                        "semantic_confidence": getattr(comp, "semantic_confidence", None),
+                        "semantic_verified_at": comp.semantic_verified_at.isoformat() if getattr(comp, "semantic_verified_at", None) else None,
                         "is_cached_statutory": True,
                         "cached_at": comp.updated_at.isoformat() if comp.updated_at else None,
                     })
@@ -1062,6 +1077,15 @@ class SqlOrderAdapter:
             city = lead.get("city") or fallback_city or "Medellín"
             dept = lead.get("department") or ""
 
+            business_summary = (
+                lead.get("business_summary")
+                or lead.get("website_business_snippet")
+                or lead.get("meta_description")
+                or ""
+            ).strip() or None
+            sem_conf = lead.get("semantic_confidence")
+            sem_verified_at = now if (sem_conf is not None and business_summary) else None
+
             if not company:
                 company = CompanyModel(
                     company_id=company_id,
@@ -1080,6 +1104,9 @@ class SqlOrderAdapter:
                     employees_bracket=lead.get("employees_bracket"),
                     website_url=lead.get("website_url"),
                     website_status=lead.get("website_audit_status", "ONLINE_ACTIVE_HTTP200" if lead.get("website_url") else "OFFLINE_STATUTORY_ACTIVE"),
+                    business_summary=business_summary,
+                    semantic_confidence=float(sem_conf) if sem_conf is not None else None,
+                    semantic_verified_at=sem_verified_at,
                     created_at=now,
                     updated_at=now,
                 )
@@ -1089,7 +1116,16 @@ class SqlOrderAdapter:
                 if lead.get("website_url"):
                     company.website_url = lead["website_url"]
                 if ciiu_code:
-                    company.primary_ciiu = ciiu_code
+                    # Do not overwrite a semantically verified CIIU with an unverified generic fallback
+                    if sem_conf is not None or not company.semantic_verified_at:
+                        company.primary_ciiu = ciiu_code
+                if sector_macro and (sem_conf is not None or not company.macrosector):
+                    company.macrosector = sector_macro
+                if business_summary and (sem_conf is not None or not company.business_summary):
+                    company.business_summary = business_summary
+                if sem_conf is not None:
+                    company.semantic_confidence = float(sem_conf)
+                    company.semantic_verified_at = now
 
             # 2. Upsert Individual (Decision Maker)
             rep_name = (lead.get("decision_maker_name") or "Gerente General").strip()
@@ -2159,4 +2195,342 @@ class SqlOrderAdapter:
                 "associated_companies_count": len(companies),
                 "associated_companies": companies,
             }
+
+    # ==========================================================================
+    # RUNTIME SETTINGS (HOT-RELOADABLE CONFIGURATION)
+    # ==========================================================================
+
+    def get_system_settings(self) -> List[Dict[str, Any]]:
+        with self._get_session() as session:
+            rows = session.scalars(select(SystemSettingModel)).all()
+            return [r.to_dict() for r in rows]
+
+    def upsert_system_setting(
+        self,
+        key: str,
+        value: Any,
+        value_type: str = "str",
+        category: str = "general",
+        description: Optional[str] = None,
+        updated_by: str = "admin",
+    ) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        with self._get_session() as session:
+            row = session.get(SystemSettingModel, key)
+            if not row:
+                row = SystemSettingModel(
+                    key=key,
+                    value_json=value,
+                    value_type=value_type,
+                    category=category,
+                    description=description,
+                    updated_by=updated_by,
+                    updated_at=now,
+                )
+                session.add(row)
+            else:
+                row.value_json = value
+                row.value_type = value_type
+                row.category = category
+                if description:
+                    row.description = description
+                row.updated_by = updated_by
+                row.updated_at = now
+            session.commit()
+            return row.to_dict()
+
+    # ==========================================================================
+    # LAKEHOUSE SEMANTIC AUTO-LEARNING MEMORY (PER-COMPANY GROUND TRUTH)
+    # ==========================================================================
+
+    def update_company_semantic_profile(
+        self,
+        country: str,
+        tax_id: str,
+        primary_ciiu: Optional[str] = None,
+        macrosector: Optional[str] = None,
+        business_summary: Optional[str] = None,
+        semantic_confidence: Optional[float] = None,
+        company_name: Optional[str] = None,
+        city: Optional[str] = None,
+        website_url: Optional[str] = None,
+    ) -> bool:
+        """
+        Non-destructive Lakehouse enrichment: saves a verified CIIU code, macrosector,
+        and factual business_summary for ANY evaluated company (kept or rejected for a batch).
+        """
+        if not tax_id:
+            return False
+        c_code = (country or "CO").strip().upper()
+        clean_tax_id = re.sub(r"\D", "", tax_id) or tax_id.strip()
+        company_id = f"{c_code}_{clean_tax_id}"
+        now = datetime.now(timezone.utc)
+
+        try:
+            with self._get_session() as session:
+                comp = session.get(CompanyModel, company_id)
+                if not comp:
+                    if not company_name:
+                        return False
+                    comp = CompanyModel(
+                        company_id=company_id,
+                        tax_id=tax_id,
+                        country=c_code,
+                        legal_name=company_name.strip(),
+                        clean_name=company_name.strip(),
+                        trade_name=company_name.strip(),
+                        municipality=(city or "Medellín").strip(),
+                        primary_ciiu=primary_ciiu,
+                        macrosector=macrosector,
+                        website_url=website_url,
+                        business_summary=business_summary,
+                        semantic_confidence=float(semantic_confidence) if semantic_confidence is not None else None,
+                        semantic_verified_at=now,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(comp)
+                else:
+                    if primary_ciiu:
+                        comp.primary_ciiu = primary_ciiu.strip().zfill(4)
+                    if macrosector:
+                        comp.macrosector = macrosector.strip()
+                    if business_summary:
+                        comp.business_summary = business_summary.strip()[:1000]
+                    if website_url and not comp.website_url:
+                        comp.website_url = website_url
+                    if semantic_confidence is not None:
+                        comp.semantic_confidence = float(semantic_confidence)
+                    comp.semantic_verified_at = now
+                    comp.updated_at = now
+                session.commit()
+                return True
+        except Exception as e:
+            logger.debug(f"[SqlOrderAdapter] update_company_semantic_profile skipped: {e}")
+            return False
+
+    def get_companies_semantic_profiles(
+        self,
+        country: str,
+        tax_ids: List[str],
+    ) -> Dict[str, Dict[str, Any]]:
+        """
+        Batch-fetches existing verified semantic profiles from `companies` for $0-token pre-filtering.
+        Returns map: normalized_tax_id -> {primary_ciiu, macrosector, business_summary, semantic_confidence, verified}.
+        """
+        if not tax_ids:
+            return {}
+        c_code = (country or "CO").strip().upper()
+        company_ids = []
+        id_to_norm = {}
+        for t in tax_ids:
+            if not t:
+                continue
+            norm = re.sub(r"\D", "", t) or t.strip()
+            cid = f"{c_code}_{norm}"
+            company_ids.append(cid)
+            id_to_norm[cid] = norm
+
+        if not company_ids:
+            return {}
+
+        profiles: Dict[str, Dict[str, Any]] = {}
+        try:
+            with self._get_session() as session:
+                stmt = select(CompanyModel).where(CompanyModel.company_id.in_(company_ids))
+                rows = session.scalars(stmt).all()
+                for comp in rows:
+                    if comp.semantic_verified_at or comp.business_summary:
+                        norm = id_to_norm.get(comp.company_id) or comp.tax_id
+                        profiles[norm] = {
+                            "company_id": comp.company_id,
+                            "tax_id": comp.tax_id,
+                            "primary_ciiu": comp.primary_ciiu,
+                            "macrosector": comp.macrosector,
+                            "business_summary": comp.business_summary or "",
+                            "semantic_confidence": comp.semantic_confidence,
+                            "semantic_verified_at": comp.semantic_verified_at.isoformat() if comp.semantic_verified_at else None,
+                        }
+        except Exception as e:
+            logger.debug(f"[SqlOrderAdapter] get_companies_semantic_profiles skipped: {e}")
+        return profiles
+
+    def add_taxonomy_exclusion_rule(
+        self,
+        term: str,
+        rule_type: str = "sector_contradiction",
+        target_sector_id: Optional[str] = None,
+        country_code: str = "ALL",
+    ) -> Optional[Dict[str, Any]]:
+        clean_term = (term or "").strip().lower()
+        if not clean_term or len(clean_term) < 3:
+            return None
+        c_code = (country_code or "ALL").strip().upper()
+        sec_key = target_sector_id or "all"
+        raw_rule_key = f"{sec_key}:{c_code}:{rule_type}:{clean_term}"
+        rule_id = f"excl_{hashlib.md5(raw_rule_key.encode()).hexdigest()[:16]}"
+        try:
+            with self._get_session() as session:
+                sec_id = target_sector_id
+                if sec_id and not session.get(TaxonomySectorModel, sec_id):
+                    sec_id = None
+                existing = session.get(TaxonomyExclusionRuleModel, rule_id)
+                if existing:
+                    existing.is_active = True
+                    session.commit()
+                    return existing.to_dict()
+                rule = TaxonomyExclusionRuleModel(
+                    rule_id=rule_id,
+                    target_sector_id=sec_id,
+                    country_code=c_code,
+                    rule_type=rule_type,
+                    term=clean_term,
+                    is_active=True,
+                )
+                session.add(rule)
+                session.commit()
+                return rule.to_dict()
+        except Exception as e:
+            logger.debug(f"[SqlOrderAdapter] add_taxonomy_exclusion_rule skipped: {e}")
+            return None
+
+    # ==========================================================================
+    # HUMAN-IN-THE-LOOP (HITL) REVIEW QUEUE & GRACEFUL HOLD
+    # ==========================================================================
+
+    def mark_pending_hitl_review(
+        self,
+        order_id: str,
+        reason: str,
+        relevance_audit: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """
+        Transitions a 0-yield order into graceful `pending_hitl_review` state instead of a harsh failure.
+        """
+        now = datetime.now(timezone.utc)
+        with self._get_session() as session:
+            order_obj = session.get(OrderModel, order_id)
+            if not order_obj:
+                return False
+            order_obj.status = "pending_hitl_review"
+            order_obj.error_message = reason
+            cur_metrics = dict(order_obj.metrics or {})
+            if relevance_audit:
+                cur_metrics["relevance_audit"] = relevance_audit
+            cur_metrics["telemetry"] = {
+                "phase": "pending_hitl_review",
+                "phase_key": "telemetry.pending_hitl_review",
+                "step_index": 3,
+                "progress_percent": 90,
+            }
+            order_obj.metrics = cur_metrics
+            order_obj.updated_at = now
+            session.commit()
+            return True
+
+    def create_hitl_review_item(
+        self,
+        order_id: str,
+        triggers: List[str],
+        country: str = "CO",
+        city: str = "",
+        prompt: str = "",
+        sector_id: Optional[str] = None,
+        requested_limit: int = 0,
+        delivered_count: int = 0,
+        evaluated_count: int = 0,
+        rejected_count: int = 0,
+        summary_payload: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        review_id = f"hitl_{order_id}_{uuid.uuid4().hex[:6]}"
+        now = datetime.now(timezone.utc)
+        with self._get_session() as session:
+            item = HitlReviewItemModel(
+                review_id=review_id,
+                order_id=order_id,
+                country=(country or "CO").upper(),
+                city=city or "",
+                prompt=prompt or "",
+                sector_id=sector_id,
+                triggers=triggers or [],
+                status="open",
+                requested_limit=requested_limit,
+                delivered_count=delivered_count,
+                evaluated_count=evaluated_count,
+                rejected_count=rejected_count,
+                summary_payload=summary_payload or {},
+                created_at=now,
+            )
+            session.add(item)
+            session.commit()
+            return item.to_dict()
+
+    def list_hitl_review_items(
+        self,
+        status: Optional[str] = None,
+        limit: int = 50,
+    ) -> List[Dict[str, Any]]:
+        with self._get_session() as session:
+            stmt = select(HitlReviewItemModel)
+            if status:
+                stmt = stmt.where(HitlReviewItemModel.status == status)
+            stmt = stmt.order_by(HitlReviewItemModel.created_at.desc()).limit(limit)
+            rows = session.scalars(stmt).all()
+            return [r.to_dict() for r in rows]
+
+    def resolve_hitl_review_item(
+        self,
+        review_id: str,
+        action: str,
+        notes: str = "",
+        resolved_by: str = "admin",
+        approved_exclusions: Optional[List[str]] = None,
+        company_override: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Resolves an open HITL review item and feeds expert decisions permanently back into
+        the taxonomy exclusion rules or Lakehouse company semantic profiles.
+        """
+        now = datetime.now(timezone.utc)
+        with self._get_session() as session:
+            item = session.get(HitlReviewItemModel, review_id)
+            if not item:
+                return None
+
+            item_sector = item.sector_id
+            item_country = item.country or "ALL"
+            summary = item.summary_payload or {}
+
+            item.status = "dismissed" if action == "dismiss" else "resolved"
+            item.resolution_action = action
+            item.resolution_notes = notes
+            item.resolved_by = resolved_by
+            item.resolved_at = now
+            session.commit()
+            result_dict = item.to_dict()
+
+        # Apply permanent learning side-effects outside the item session lock
+        if action == "approve_exclusions":
+            terms_to_add = approved_exclusions or summary.get("proposed_negative_terms") or []
+            for term in terms_to_add:
+                self.add_taxonomy_exclusion_rule(
+                    term=str(term),
+                    rule_type="sector_contradiction",
+                    target_sector_id=item_sector,
+                    country_code=item_country,
+                )
+        elif action == "override_company_ciiu" and isinstance(company_override, dict):
+            self.update_company_semantic_profile(
+                country=company_override.get("country") or item_country,
+                tax_id=str(company_override.get("tax_id") or ""),
+                primary_ciiu=company_override.get("primary_ciiu"),
+                macrosector=company_override.get("macrosector"),
+                business_summary=company_override.get("business_summary"),
+                semantic_confidence=1.0,
+                company_name=company_override.get("company_name"),
+                city=company_override.get("city"),
+            )
+
+        return result_dict
+
 

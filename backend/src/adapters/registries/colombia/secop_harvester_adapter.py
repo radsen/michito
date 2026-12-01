@@ -294,6 +294,7 @@ class SecopHarvesterAdapter:
         exclude_keywords: Optional[List[str]] = None,
         ciiu_codes: Optional[List[str]] = None,
         sectors: Optional[List[str]] = None,
+        offset: int = 0,
     ) -> List[Dict[str, Any]]:
         """
         Adaptive Multi-Tier SODA Query Ladder for Colombia 🇨🇴:
@@ -315,6 +316,8 @@ class SecopHarvesterAdapter:
             "esta_activa": "Si",
             "$limit": str(max(limit * 4, 150)),
         }
+        if offset and offset > 0:
+            params["$offset"] = str(offset)
 
         clean_stems: List[str] = []
         if include_keywords:
