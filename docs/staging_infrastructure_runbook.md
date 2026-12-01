@@ -624,7 +624,7 @@ gcloud sql databases create michito --instance=michito-pg-prod --project=michito
 # Create DB user securely via ephemeral JSON flags file (then delete the file)
 cat <<EOF > /tmp/sql_prod_user_flags.json
 {
-  "password": "[REDACTED_PROD_POSTGRES_PASSWORD]"
+  "--password": "[REDACTED_PROD_POSTGRES_PASSWORD]"
 }
 EOF
 gcloud sql users create michito_app \
@@ -655,6 +655,11 @@ printf '%s' "[REDACTED_PROD_HITL_REVIEW_WEBHOOK_URL]" | gcloud secrets create HI
 printf '%s' "[REDACTED_GEMINI_API_KEY]" | gcloud secrets create GEMINI_API_KEY --data-file=- --project=michito-prod
 printf '%s' "[REDACTED_SECOP_APP_TOKEN]" | gcloud secrets create SECOP_APP_TOKEN --data-file=- --project=michito-prod
 printf '%s' "[REDACTED_DGCP_API_KEY]" | gcloud secrets create DGCP_API_KEY --data-file=- --project=michito-prod
+
+# 11-13. Hardened Runtime Auth & SMTP Secrets (auto-mounted by deploy.sh instead of plaintext env vars)
+printf '%s' "[REDACTED_ADMIN_API_KEY]" | gcloud secrets create ADMIN_API_KEY --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_STREAM_SECRET_KEY]" | gcloud secrets create STREAM_SECRET_KEY --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_SMTP_PASSWORD]" | gcloud secrets create SMTP_PASSWORD --data-file=- --project=michito-prod
 ```
 
 ### 19.4 Production IAM Bindings

@@ -54,10 +54,12 @@ export const WompiCheckoutModal: React.FC = () => {
     (orderData?.currency === "COP" ? orderData?.amount_in_cents : null) ||
     (totalCop > 0 ? totalCop * 100 : orderData?.amount_in_cents || totalAmountInCents)
   );
+  const isDevMode = Boolean((import.meta as any).env?.DEV);
   const WOMPI_PUBLIC_KEY =
     (orderData as any)?.payment?.wompi_public_key ||
-    (import.meta as any).env?.VITE_WOMPI_PUBLIC_KEY ||
-    "pub_test_IcBzwUvqUDy85sD7i3snlgxvMLj4A1eL";
+    (isDevMode
+      ? (import.meta as any).env?.VITE_WOMPI_PUBLIC_KEY || "pub_test_IcBzwUvqUDy85sD7i3snlgxvMLj4A1eL"
+      : "");
 
   const handleOpenWompiWidget = async () => {
     setErrorMsg(null);
@@ -68,19 +70,30 @@ export const WompiCheckoutModal: React.FC = () => {
 
     try {
       if (typeof window.WidgetCheckout === "function") {
-        // Retrieve server-generated cryptographic integrity signature
-        // The secret stays securely on the server; the frontend only receives the pre-signed HMAC/SHA-256
+        // Retrieve server-generated cryptographic integrity signature.
+        // The integrity secret stays strictly on the backend; production fails closed if missing.
         let integritySignature =
           (orderData as any)?.payment?.integrity_signature ||
           (orderData as any)?.integrity_signature;
 
         if (!integritySignature) {
-          // Offline / development fallback only if server signature is omitted
-          const fallbackSecret =
-            (import.meta as any).env?.VITE_WOMPI_INTEGRITY_SECRET ||
-            "test_integrity_r5SIpk6PnYywRaCxQlOXgySj28wNNlmj";
-          const rawString = `${activeOrderId}${resolvedAmountInCents}COP${fallbackSecret}`;
-          integritySignature = await sha256(rawString);
+          if (isDevMode) {
+            const devFallbackSecret = "test_integrity_r5SIpk6PnYywRaCxQlOXgySj28wNNlmj";
+            const rawString = `${activeOrderId}${resolvedAmountInCents}COP${devFallbackSecret}`;
+            integritySignature = await sha256(rawString);
+          } else {
+            setErrorMsg(
+              "No se pudo validar la firma de seguridad del pago. Recarga la página e intenta de nuevo."
+            );
+            return;
+          }
+        }
+
+        if (!WOMPI_PUBLIC_KEY) {
+          setErrorMsg(
+            "La pasarela de pagos no está disponible temporalmente. Intenta de nuevo en unos momentos."
+          );
+          return;
         }
 
         const checkoutConfig: any = {

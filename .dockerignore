@@ -3,6 +3,14 @@
 .env
 .env.*
 !.env.example
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+*service-account*.json
+*flags*.json
 venv/
 .venv/
 __pycache__/

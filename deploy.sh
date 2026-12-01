@@ -67,30 +67,6 @@ echo " Pub/Sub:     ${PUBSUB_TOPIC} -> ${PUBSUB_SUBSCRIPTION}"
 echo "=============================================================================="
 
 # ------------------------------------------------------------------------------
-# Load Optional SMTP & Service Overrides from .env.${ENV} / .env.stg
-# ------------------------------------------------------------------------------
-ENV_OVERRIDE_FILE=".env.${ENV}"
-if [ ! -f "${ENV_OVERRIDE_FILE}" ] && [ "${ENV}" = "staging" ] && [ -f ".env.stg" ]; then
-    ENV_OVERRIDE_FILE=".env.stg"
-fi
-
-EXTRA_ENV_VARS=""
-if [ -f "${ENV_OVERRIDE_FILE}" ]; then
-    echo "--> Reading environment configurations from ${ENV_OVERRIDE_FILE}..."
-    while IFS='=' read -r key val || [ -n "$key" ]; do
-        clean_key=$(echo "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-        clean_val=$(echo "$val" | sed -e 's/[[:space:]]*#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
-        case "$clean_key" in
-            SMTP_HOST|SMTP_PORT|SMTP_USER|SMTP_PASSWORD|SMTP_FROM|SMTP_USE_TLS|SMTP_USE_SSL|FRONTEND_URL|DEV_DELIVERY_EMAIL|ADMIN_API_KEY|STREAM_SECRET_KEY|SLACK_SIGNING_SECRET)
-                if [ -n "$clean_val" ]; then
-                    EXTRA_ENV_VARS="${EXTRA_ENV_VARS},${clean_key}=${clean_val}"
-                fi
-                ;;
-        esac
-    done < "${ENV_OVERRIDE_FILE}"
-fi
-
-# ------------------------------------------------------------------------------
 # Pre-Deploy Automated Quality Gate
 # ------------------------------------------------------------------------------
 if [ "${SKIP_TESTS:-false}" != "true" ]; then
@@ -112,19 +88,54 @@ fi
 # 1. Ensure project configuration is active
 $GCLOUD config set project "${PROJECT_ID}" --quiet
 
-# Build Secret Manager mount specification (conditionally include optional HITL_REVIEW_WEBHOOK_URL
-# only when the secret exists and has at least one ENABLED version, otherwise WebhookAlertAdapter
-# falls back cleanly to ALERT_WEBHOOK_URL).
+# ------------------------------------------------------------------------------
+# Build Secret Manager Mount Specification & Non-Secret Env Overrides
+# Sensitive keys (HITL_REVIEW_WEBHOOK_URL, ADMIN_API_KEY, STREAM_SECRET_KEY,
+# SMTP_PASSWORD, SLACK_SIGNING_SECRET) are mounted from Secret Manager whenever
+# an ENABLED version exists in ${PROJECT_ID}, keeping them out of plaintext
+# Cloud Run env vars and audit logs.
+# ------------------------------------------------------------------------------
 SECRETS_SPEC="DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY:latest,WOMPI_INTEGRITY_SECRET=WOMPI_INTEGRITY_SECRET:latest,WOMPI_EVENTS_SECRET=WOMPI_EVENTS_SECRET:latest,ALERT_WEBHOOK_URL=ALERT_WEBHOOK_URL:latest,ORDERS_FEED_WEBHOOK_URL=ORDERS_FEED_WEBHOOK_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,SECOP_APP_TOKEN=SECOP_APP_TOKEN:latest,DGCP_API_KEY=DGCP_API_KEY:latest"
+GSM_MOUNTED_KEYS=" "
 
 if [ "${TARGET}" != "--only-web" ] && [ "${TARGET}" != "--only-web-deploy" ]; then
-    HITL_SECRET_VERSION="$($GCLOUD secrets versions list HITL_REVIEW_WEBHOOK_URL --project="${PROJECT_ID}" --filter="state=ENABLED" --format="value(name)" --limit=1 2>/dev/null || true)"
-    if [ -n "${HITL_SECRET_VERSION}" ]; then
-        echo "--> Mounting optional Secret Manager key: HITL_REVIEW_WEBHOOK_URL:latest"
-        SECRETS_SPEC="${SECRETS_SPEC},HITL_REVIEW_WEBHOOK_URL=HITL_REVIEW_WEBHOOK_URL:latest"
-    else
-        echo "--> Note: HITL_REVIEW_WEBHOOK_URL has no enabled Secret Manager version in ${PROJECT_ID}; HITL review cards will fall back to ALERT_WEBHOOK_URL."
-    fi
+    for opt_secret in HITL_REVIEW_WEBHOOK_URL ADMIN_API_KEY STREAM_SECRET_KEY SMTP_PASSWORD SLACK_SIGNING_SECRET; do
+        opt_ver="$($GCLOUD secrets versions list "${opt_secret}" --project="${PROJECT_ID}" --filter="state=ENABLED" --format="value(name)" --limit=1 2>/dev/null || true)"
+        if [ -n "${opt_ver}" ]; then
+            echo "--> Mounting Secret Manager key: ${opt_secret}:latest"
+            SECRETS_SPEC="${SECRETS_SPEC},${opt_secret}=${opt_secret}:latest"
+            GSM_MOUNTED_KEYS="${GSM_MOUNTED_KEYS}${opt_secret} "
+        elif [ "${opt_secret}" = "HITL_REVIEW_WEBHOOK_URL" ]; then
+            echo "--> Note: HITL_REVIEW_WEBHOOK_URL has no enabled Secret Manager version in ${PROJECT_ID}; HITL review cards will fall back to ALERT_WEBHOOK_URL."
+        fi
+    done
+fi
+
+ENV_OVERRIDE_FILE=".env.${ENV}"
+if [ ! -f "${ENV_OVERRIDE_FILE}" ] && [ "${ENV}" = "staging" ] && [ -f ".env.stg" ]; then
+    ENV_OVERRIDE_FILE=".env.stg"
+fi
+
+EXTRA_ENV_VARS=""
+if [ -f "${ENV_OVERRIDE_FILE}" ]; then
+    echo "--> Reading non-secret environment configurations from ${ENV_OVERRIDE_FILE}..."
+    while IFS='=' read -r key val || [ -n "$key" ]; do
+        clean_key=$(echo "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+        clean_val=$(echo "$val" | sed -e 's/[[:space:]]*#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
+        case "$clean_key" in
+            SMTP_HOST|SMTP_PORT|SMTP_USER|SMTP_PASSWORD|SMTP_FROM|SMTP_USE_TLS|SMTP_USE_SSL|FRONTEND_URL|DEV_DELIVERY_EMAIL|ADMIN_API_KEY|STREAM_SECRET_KEY|SLACK_SIGNING_SECRET)
+                # Skip any key already mounted securely from Secret Manager
+                case "${GSM_MOUNTED_KEYS}" in
+                    *" ${clean_key} "*)
+                        continue
+                        ;;
+                esac
+                if [ -n "$clean_val" ]; then
+                    EXTRA_ENV_VARS="${EXTRA_ENV_VARS},${clean_key}=${clean_val}"
+                fi
+                ;;
+        esac
+    done < "${ENV_OVERRIDE_FILE}"
 fi
 
 API_URL=""
