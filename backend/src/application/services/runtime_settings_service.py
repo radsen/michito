@@ -114,6 +114,28 @@ DEFAULT_RUNTIME_SETTINGS: Dict[str, Dict[str, Any]] = {
         "min": 10,
         "max": 95,
     },
+    "enable_places_fallback": {
+        "value": False,
+        "type": "bool",
+        "category": "sourcing",
+        "description": "Enable Layer 3 Google Places commercial discovery strictly as a last-resort fallback (OFF by default = $0 cost).",
+    },
+    "places_max_calls_per_order": {
+        "value": 3,
+        "type": "int",
+        "category": "sourcing",
+        "description": "Hard ceiling on Google Places Text Search requests per order (20 businesses/request).",
+        "min": 1,
+        "max": 10,
+    },
+    "places_monthly_call_budget": {
+        "value": 900,
+        "type": "int",
+        "category": "sourcing",
+        "description": "Monthly Google Places request cap (default 900 stays strictly inside the 1,000/month free tier).",
+        "min": 10,
+        "max": 50000,
+    },
 }
 
 

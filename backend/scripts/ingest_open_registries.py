@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""
+Layer 1 Free Open Data Commercial Registry Ingestion CLI.
+Loads official, public, free nationwide commercial & tax registries directly into
+Michito's PostgreSQL/SQLite Lakehouse (`companies` table) across LATAM:
+
+  - 🇩🇴 Dominican Republic: DGII Bulk RNC Catalog (`DGII_RNC.zip` -> `DGII_RNC.TXT`)
+  - 🇨🇴 Colombia: Confecámaras RUES Open Data (`datos.gov.co` dataset `c82u-588k`)
+  - 🇪🇨 Ecuador: SRI Catastro RUC CSV (`sri.gob.ec/datasets` / `datosabiertos.gob.ec`)
+
+Usage:
+  python backend/scripts/ingest_open_registries.py --country DO --source dgii-zip --limit 50000
+  python backend/scripts/ingest_open_registries.py --country CO --source rues-soda --cities Medellín,Bogotá --limit 2000
+  python backend/scripts/ingest_open_registries.py --country EC --source sri-csv --file /path/to/SRI_RUC.csv --limit 50000
+"""
+
+import argparse
+import csv
+import io
+import logging
+import os
+import re
+import sys
+import time
+import urllib.request
+import zipfile
+from typing import Any, Dict, Iterable, List, Optional
+
+BACKEND_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if BACKEND_ROOT not in sys.path:
+    sys.path.insert(0, BACKEND_ROOT)
+
+from src.adapters.db.sql_order_adapter import SqlOrderAdapter
+from src.adapters.registries.colombia.rues_soda_adapter import RuesSodaAdapter
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="[%(asctime)s] [%(levelname)s] [OpenRegistryIngest] %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+DGII_RNC_ZIP_URL = "https://dgii.gov.do/app/WebApps/Consultas/RNC/DGII_RNC.zip"
+
+CORPORATE_SUFFIX_RE = re.compile(
+    r"\b(S\.?R\.?L\.?|S\.?A\.?S\.?|S\.?A\.?|E\.?I\.?R\.?L\.?|LTDA\.?|CIA\.?\s*LTDA\.?|INC\.?|CORP\.?|COMERCIAL|DISTRIBUIDORA|IMPORTADORA|INDUSTRIAS|SOLUCIONES|GRUPO|SERVICIOS)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_dgii_rnc_lines(
+    lines: Iterable[str],
+    corporate_only: bool = True,
+    limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Parses pipe-delimited lines from official Dominican Republic DGII_RNC.TXT.
+    Columns (typical 11 fields):
+      0: RNC/Cédula | 1: Razón Social | 2: Nombre Comercial | 3: Actividad Económica |
+      4..7: Category/Local Admin/Dates | 8: Fecha Constitución | 9: Estado | 10: Régimen
+    """
+    records: List[Dict[str, Any]] = []
+    seen = set()
+
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or "|" not in line:
+            continue
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 4:
+            continue
+
+        raw_rnc = re.sub(r"\D", "", parts[0])
+        if not raw_rnc or raw_rnc in seen:
+            continue
+
+        # Identify status token (typically parts[9] or any token matching ACTIVO/SUSPENDIDO/DADO DE BAJA)
+        status_tokens = [p.upper() for p in parts[4:] if p]
+        if any(s in ("SUSPENDIDO", "CESE TEMPORAL", "DADO DE BAJA", "INACTIVO", "ANULADO") for s in status_tokens):
+            continue
+        if status_tokens and not any("ACTIVO" in s for s in status_tokens):
+            # Keep only confirmed active entries when status columns are present
+            continue
+
+        legal_name = parts[1].strip()
+        trade_name = parts[2].strip() if len(parts) > 2 else ""
+        activity = parts[3].strip() if len(parts) > 3 else ""
+
+        if not legal_name or len(legal_name) < 3:
+            continue
+
+        # Corporate entity filter: Dominican company RNCs are 9 digits (11 digits = personal cédula)
+        if corporate_only and len(raw_rnc) != 9 and not CORPORATE_SUFFIX_RE.search(f"{legal_name} {trade_name}"):
+            continue
+
+        seen.add(raw_rnc)
+        records.append(
+            {
+                "tax_id": raw_rnc,
+                "country": "DO",
+                "legal_name": legal_name.title(),
+                "trade_name": trade_name.title() if trade_name else None,
+                "municipality": "Nacional",
+                "department": "República Dominicana",
+                "macrosector": activity[:120] if activity else "Registro Tributario DGII",
+                "business_summary": activity if activity else None,
+                "corporate_type": "Persona Jurídica Activa (DGII RNC)",
+            }
+        )
+        if limit and len(records) >= limit:
+            break
+
+    return records
+
+
+def ingest_dgii_rnc_zip(
+    db_adapter: SqlOrderAdapter,
+    source_path_or_url: str = DGII_RNC_ZIP_URL,
+    limit: Optional[int] = 50000,
+    batch_size: int = 1000,
+) -> Dict[str, Any]:
+    """Downloads (or reads locally) official DGII_RNC.zip and upserts active DR companies into Lakehouse."""
+    t0 = time.time()
+    if source_path_or_url.startswith(("http://", "https://")):
+        logger.info(f"Downloading official DGII RNC catalog from {source_path_or_url}...")
+        req = urllib.request.Request(source_path_or_url, headers={"User-Agent": "MichitoB2BIntelligence/1.0"})
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            raw_bytes = resp.read()
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    else:
+        zf = zipfile.ZipFile(source_path_or_url, "r")
+
+    txt_members = [m for m in zf.namelist() if m.lower().endswith(".txt")]
+    if not txt_members:
+        raise ValueError("No .TXT catalog found inside DGII_RNC.zip")
+
+    total_parsed = 0
+    total_upserted = 0
+    with zf.open(txt_members[0]) as fh:
+        text_stream = io.TextIOWrapper(fh, encoding="latin-1", errors="replace")
+        parsed = parse_dgii_rnc_lines(text_stream, corporate_only=True, limit=limit)
+        total_parsed = len(parsed)
+        for i in range(0, len(parsed), batch_size):
+            total_upserted += db_adapter.upsert_registry_companies(parsed[i : i + batch_size], country="DO")
+
+    elapsed = round(time.time() - t0, 2)
+    logger.info(f"[DGII 🇩🇴] Parsed {total_parsed} active corporations, upserted {total_upserted} in {elapsed}s.")
+    return {"country": "DO", "parsed": total_parsed, "upserted": total_upserted, "elapsed_seconds": elapsed}
+
+
+def parse_sri_ruc_csv(
+    csv_stream: io.TextIOBase,
+    corporate_only: bool = True,
+    limit: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Parses official Ecuador SRI Catastro RUC CSV exports (`datosabiertos.gob.ec` / `sri.gob.ec/datasets`).
+    Auto-detects `;` vs `,` delimiter and handles standard SRI column names.
+    """
+    sample = csv_stream.read(4096)
+    csv_stream.seek(0)
+    delimiter = ";" if sample.count(";") >= sample.count(",") else ","
+    reader = csv.DictReader(csv_stream, delimiter=delimiter)
+
+    records: List[Dict[str, Any]] = []
+    seen = set()
+
+    for row in reader:
+        norm = {str(k or "").strip().upper(): str(v or "").strip() for k, v in row.items()}
+        ruc = re.sub(r"\D", "", norm.get("NUMERO_RUC") or norm.get("RUC") or "")
+        if not ruc or len(ruc) < 10 or ruc in seen:
+            continue
+
+        estado = (norm.get("ESTADO_CONTRIBUYENTE") or norm.get("ESTADO") or "ACTIVO").upper()
+        if "ACTIVO" not in estado:
+            continue
+
+        tipo = (norm.get("TIPO_CONTRIBUYENTE") or norm.get("CLASE_CONTRIBUYENTE") or "").upper()
+        legal_name = norm.get("RAZON_SOCIAL") or norm.get("NOMBRE_COMERCIAL") or ""
+        trade_name = norm.get("NOMBRE_COMERCIAL") or ""
+        if not legal_name or len(legal_name) < 3:
+            continue
+
+        if corporate_only and "PERSONA NATURAL" in tipo and not CORPORATE_SUFFIX_RE.search(f"{legal_name} {trade_name}"):
+            continue
+
+        ciiu = re.sub(r"\D", "", norm.get("CODIGO_CIIU") or norm.get("CIIU") or "")[:4]
+        activity = norm.get("ACTIVIDAD_ECONOMICA") or norm.get("DESCRIPCION_ACTIVIDAD") or ""
+        canton = (norm.get("DESCRIPCION_CANTON") or norm.get("CANTON") or "Quito").title()
+        provincia = (norm.get("DESCRIPCION_PROVINCIA") or norm.get("PROVINCIA") or "Pichincha").title()
+
+        seen.add(ruc)
+        records.append(
+            {
+                "tax_id": ruc,
+                "country": "EC",
+                "legal_name": legal_name.title(),
+                "trade_name": trade_name.title() if trade_name else None,
+                "municipality": canton,
+                "department": provincia,
+                "primary_ciiu": ciiu or None,
+                "macrosector": activity[:120] if activity else "Catastro Tributario SRI",
+                "business_summary": activity if activity else None,
+                "corporate_type": tipo.title() if tipo else "Sociedad Activa (SRI RUC)",
+            }
+        )
+        if limit and len(records) >= limit:
+            break
+
+    return records
+
+
+def ingest_sri_ruc_csv(
+    db_adapter: SqlOrderAdapter,
+    csv_path: str,
+    limit: Optional[int] = 50000,
+    batch_size: int = 1000,
+) -> Dict[str, Any]:
+    """Ingests a local or downloaded official Ecuador SRI Catastro RUC CSV into Lakehouse."""
+    t0 = time.time()
+    with open(csv_path, "r", encoding="latin-1", errors="replace") as fh:
+        parsed = parse_sri_ruc_csv(fh, corporate_only=True, limit=limit)
+    total_upserted = 0
+    for i in range(0, len(parsed), batch_size):
+        total_upserted += db_adapter.upsert_registry_companies(parsed[i : i + batch_size], country="EC")
+    elapsed = round(time.time() - t0, 2)
+    logger.info(f"[SRI 🇪🇨] Parsed {len(parsed)} active corporations, upserted {total_upserted} in {elapsed}s.")
+    return {"country": "EC", "parsed": len(parsed), "upserted": total_upserted, "elapsed_seconds": elapsed}
+
+
+def ingest_rues_colombia(
+    db_adapter: SqlOrderAdapter,
+    cities: Optional[List[str]] = None,
+    limit_per_city: int = 200,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    """Ingests active Colombian commercial corporations from Confecámaras RUES (`c82u-588k`) into Lakehouse."""
+    t0 = time.time()
+    target_cities = cities or ["Medellín", "Bogotá", "Cali", "Barranquilla", "Bucaramanga"]
+    adapter = RuesSodaAdapter()
+    total_discovered = 0
+    total_upserted = 0
+
+    for city in target_cities:
+        rows = adapter.fetch_candidates(city=city, limit=limit_per_city, offset=offset)
+        total_discovered += len(rows)
+        if rows:
+            normalized = [
+                {
+                    "tax_id": r["tax_id"],
+                    "country": "CO",
+                    "legal_name": r["company_name"],
+                    "trade_name": r.get("trade_name"),
+                    "municipality": r.get("city") or city,
+                    "department": r.get("department"),
+                    "address": r.get("address"),
+                    "primary_ciiu": r.get("ciiu_code") or None,
+                    "macrosector": r.get("sector"),
+                    "business_summary": r.get("business_summary"),
+                    "corporate_type": r.get("corporate_type"),
+                }
+                for r in rows
+            ]
+            total_upserted += db_adapter.upsert_registry_companies(normalized, country="CO")
+
+    elapsed = round(time.time() - t0, 2)
+    logger.info(f"[RUES 🇨🇴] Discovered {total_discovered} active corporations, upserted {total_upserted} in {elapsed}s.")
+    return {"country": "CO", "parsed": total_discovered, "upserted": total_upserted, "elapsed_seconds": elapsed}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Ingest free Layer 1 Open Data registries into Michito Lakehouse.")
+    parser.add_argument("--country", required=True, choices=["CO", "DO", "EC"])
+    parser.add_argument("--source", required=True, choices=["dgii-zip", "rues-soda", "sri-csv"])
+    parser.add_argument("--file", default=None, help="Local path to DGII_RNC.zip or SRI_RUC.csv")
+    parser.add_argument("--cities", default=None, help="Comma-separated city list for RUES SODA")
+    parser.add_argument("--limit", type=int, default=50000, help="Max corporate records to ingest")
+    parser.add_argument("--offset", type=int, default=0, help="Pagination offset for RUES SODA")
+    args = parser.parse_args()
+
+    db_adapter = SqlOrderAdapter()
+    if args.source == "dgii-zip":
+        ingest_dgii_rnc_zip(db_adapter, source_path_or_url=args.file or DGII_RNC_ZIP_URL, limit=args.limit)
+    elif args.source == "rues-soda":
+        city_list = [c.strip() for c in args.cities.split(",")] if args.cities else None
+        ingest_rues_colombia(db_adapter, cities=city_list, limit_per_city=args.limit, offset=args.offset)
+    elif args.source == "sri-csv":
+        if not args.file:
+            logger.error("--file is required for sri-csv ingestion.")
+            return 1
+        ingest_sri_ruc_csv(db_adapter, csv_path=args.file, limit=args.limit)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

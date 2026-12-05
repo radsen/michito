@@ -2613,4 +2613,252 @@ class SqlOrderAdapter:
 
         return result_dict
 
+    # ------------------------------------------------------------------
+    # Layer 1 Open Data Commercial Registry Lakehouse Helpers (Country-Agnostic)
+    # ------------------------------------------------------------------
+    def upsert_registry_companies(
+        self,
+        records: List[Dict[str, Any]],
+        country: str = "CO",
+    ) -> int:
+        """
+        Idempotently upserts Layer 1 Open Data companies (CO RUES, DO DGII RNC, EC SRI RUC, etc.)
+        into `companies`. Strictly preserves already-verified websites and semantic profiles.
+        """
+        if not records:
+            return 0
+        import re as _re
+
+        c_code = (country or "CO").strip().upper()
+        now = datetime.now(timezone.utc)
+        upserted = 0
+
+        with self._get_session() as session:
+            for rec in records:
+                raw_tid = str(rec.get("tax_id") or rec.get("nit") or rec.get("rnc") or rec.get("ruc") or "").strip()
+                clean_tid = _re.sub(r"\D", "", raw_tid) or raw_tid
+                if not clean_tid:
+                    continue
+                legal_name = str(rec.get("legal_name") or rec.get("company_name") or "").strip()
+                if not legal_name:
+                    continue
+
+                company_id = f"{c_code}_{clean_tid}"
+                clean_name = _re.sub(r"\s+", " ", legal_name.lower()).strip()
+                trade_name = str(rec.get("trade_name") or "").strip() or None
+                muni = str(rec.get("municipality") or rec.get("city") or "Nacional").strip()
+                dept = str(rec.get("department") or rec.get("province") or "").strip() or None
+                addr = str(rec.get("address") or "").strip() or None
+                ciiu = str(rec.get("primary_ciiu") or rec.get("ciiu_code") or "").strip() or None
+                macrosector = str(rec.get("macrosector") or rec.get("sector") or "").strip() or None
+                summary = str(rec.get("business_summary") or "").strip() or None
+                corp_type = str(rec.get("corporate_type") or "").strip() or None
+
+                existing = session.get(CompanyModel, company_id)
+                if existing is not None:
+                    if not existing.trade_name and trade_name:
+                        existing.trade_name = trade_name
+                    if not existing.primary_ciiu and ciiu:
+                        existing.primary_ciiu = ciiu
+                    if not existing.business_summary and summary:
+                        existing.business_summary = summary
+                    if not existing.macrosector and macrosector:
+                        existing.macrosector = macrosector
+                    if not existing.address and addr:
+                        existing.address = addr
+                    if (not existing.municipality or existing.municipality.lower() == "nacional") and muni and muni.lower() != "nacional":
+                        existing.municipality = muni
+                    existing.updated_at = now
+                else:
+                    session.add(
+                        CompanyModel(
+                            company_id=company_id,
+                            tax_id=clean_tid,
+                            country=c_code,
+                            legal_name=legal_name[:255],
+                            clean_name=clean_name[:255],
+                            trade_name=trade_name[:255] if trade_name else None,
+                            department=dept[:128] if dept else None,
+                            municipality=muni[:128],
+                            address=addr,
+                            primary_ciiu=ciiu[:32] if ciiu else None,
+                            macrosector=macrosector[:128] if macrosector else None,
+                            corporate_type=corp_type[:128] if corp_type else None,
+                            business_summary=summary,
+                            website_url=rec.get("website_url") or None,
+                            website_status=rec.get("website_status") or "UNVERIFIED",
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                upserted += 1
+            session.commit()
+        return upserted
+
+    def _build_lakehouse_company_filters(
+        self,
+        country: str,
+        city: str = "",
+        ciiu_codes: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        exclude_tax_ids: Optional[Set[str]] = None,
+    ) -> List[Any]:
+        c_code = (country or "CO").strip().upper()
+        conditions: List[Any] = [CompanyModel.country == c_code]
+
+        norm_city = (city or "").strip()
+        if norm_city and norm_city.lower() not in ("all", "nacional", "todo"):
+            conditions.append(
+                or_(
+                    CompanyModel.municipality.ilike(f"%{norm_city}%"),
+                    CompanyModel.department.ilike(f"%{norm_city}%"),
+                    CompanyModel.municipality.ilike("Nacional"),
+                )
+            )
+
+        intent_or: List[Any] = []
+        if ciiu_codes:
+            for code in ciiu_codes[:6]:
+                c_clean = code.strip()
+                if len(c_clean) >= 2:
+                    intent_or.append(CompanyModel.primary_ciiu.like(f"{c_clean[:4]}%"))
+        if keywords:
+            for kw in keywords[:8]:
+                kw_clean = kw.strip()
+                if len(kw_clean) >= 3:
+                    intent_or.append(CompanyModel.legal_name.ilike(f"%{kw_clean}%"))
+                    intent_or.append(CompanyModel.trade_name.ilike(f"%{kw_clean}%"))
+                    intent_or.append(CompanyModel.business_summary.ilike(f"%{kw_clean}%"))
+                    intent_or.append(CompanyModel.macrosector.ilike(f"%{kw_clean}%"))
+        if intent_or:
+            conditions.append(or_(*intent_or))
+
+        if exclude_tax_ids:
+            cleaned_ex = [t for t in exclude_tax_ids if t]
+            if cleaned_ex:
+                conditions.append(CompanyModel.tax_id.notin_(cleaned_ex))
+        return conditions
+
+    def count_lakehouse_companies(
+        self,
+        country: str = "CO",
+        city: str = "",
+        ciiu_codes: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+    ) -> int:
+        """Fast count of matching Layer 1 commercial companies in Lakehouse `companies` table."""
+        with self._get_session() as session:
+            conditions = self._build_lakehouse_company_filters(
+                country=country,
+                city=city,
+                ciiu_codes=ciiu_codes,
+                keywords=keywords,
+            )
+            stmt = select(func.count(CompanyModel.company_id)).where(and_(*conditions))
+            return int(session.scalar(stmt) or 0)
+
+    def search_lakehouse_companies(
+        self,
+        country: str = "CO",
+        city: str = "",
+        ciiu_codes: Optional[List[str]] = None,
+        keywords: Optional[List[str]] = None,
+        limit: int = 50,
+        exclude_tax_ids: Optional[Set[str]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Sub-millisecond Layer 1 commercial registry lookup from PostgreSQL `companies`.
+        Works identically across CO, DO, EC, and any future country loaded into the Lakehouse.
+        """
+        c_code = (country or "CO").strip().upper()
+        currency_map = {"CO": "COP", "DO": "DOP", "EC": "USD"}
+        with self._get_session() as session:
+            conditions = self._build_lakehouse_company_filters(
+                country=c_code,
+                city=city,
+                ciiu_codes=ciiu_codes,
+                keywords=keywords,
+                exclude_tax_ids=exclude_tax_ids,
+            )
+            stmt = (
+                select(CompanyModel)
+                .where(and_(*conditions))
+                .order_by(CompanyModel.website_url.is_not(None).desc(), CompanyModel.updated_at.desc())
+                .limit(limit)
+            )
+            rows = session.scalars(stmt).all()
+            out: List[Dict[str, Any]] = []
+            for comp in rows:
+                out.append(
+                    {
+                        "company_id": comp.company_id,
+                        "nit": comp.tax_id,
+                        "rnc": comp.tax_id if c_code == "DO" else None,
+                        "ruc": comp.tax_id if c_code == "EC" else None,
+                        "tax_id": comp.tax_id,
+                        "company_name": comp.legal_name,
+                        "trade_name": comp.trade_name,
+                        "city": comp.municipality or city or "Nacional",
+                        "department": comp.department or "",
+                        "province": comp.department or "",
+                        "address": comp.address or "",
+                        "ciiu_code": comp.primary_ciiu or "",
+                        "sector": comp.macrosector or "Registro Comercial Lakehouse",
+                        "declared_activity": comp.business_summary or comp.macrosector or "",
+                        "business_summary": comp.business_summary or "",
+                        "website": comp.website_url or "",
+                        "website_url": comp.website_url or "",
+                        "website_audit_status": comp.website_status or "UNVERIFIED",
+                        "country": c_code,
+                        "currency": currency_map.get(c_code, "USD"),
+                        "data_source": f"LAKEHOUSE_LAYER1_{c_code}_REGISTRY",
+                    }
+                )
+            return out
+
+    def match_lakehouse_company_by_name(self, country: str, company_name: str) -> Optional[Dict[str, Any]]:
+        """
+        Cross-matches a commercial discovery name (e.g. from Layer 3 Google Places) against
+        Layer 1 statutory companies (`companies`) to attach verified NIT/RNC/RUC legal standing.
+        """
+        import re as _re
+
+        clean = _re.sub(
+            r"\b(s\.?a\.?s\.?|s\.?r\.?l\.?|s\.?a\.?|ltda\.?|e\.?i\.?r\.?l\.?|cia\.?|inc\.?|corp\.?)\b",
+            "",
+            (company_name or "").lower(),
+        )
+        clean = _re.sub(r"[^a-z0-9áéíóúñü\s]", " ", clean)
+        tokens = [t for t in clean.split() if len(t) >= 3]
+        if not tokens:
+            return None
+
+        c_code = (country or "CO").strip().upper()
+        anchor = " ".join(tokens[:2]) if len(tokens) >= 2 else tokens[0]
+        with self._get_session() as session:
+            stmt = (
+                select(CompanyModel)
+                .where(
+                    CompanyModel.country == c_code,
+                    or_(
+                        CompanyModel.clean_name.ilike(f"%{anchor}%"),
+                        CompanyModel.trade_name.ilike(f"%{anchor}%"),
+                    ),
+                )
+                .limit(1)
+            )
+            match = session.scalars(stmt).first()
+            if not match:
+                return None
+            return {
+                "company_id": match.company_id,
+                "tax_id": match.tax_id,
+                "legal_name": match.legal_name,
+                "trade_name": match.trade_name,
+                "primary_ciiu": match.primary_ciiu,
+                "municipality": match.municipality,
+                "department": match.department,
+            }
+
+
 

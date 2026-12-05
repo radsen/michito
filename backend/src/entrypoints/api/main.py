@@ -566,17 +566,33 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
     sql_nat = 0
     if sql_adapter:
         try:
-            sql_local = sql_adapter.count_cached_fresh_leads(
-                city=target_city,
-                country=target_country,
-                ciiu_codes=ciiu_codes,
-                keywords=keywords,
+            sql_local = max(
+                sql_adapter.count_cached_fresh_leads(
+                    city=target_city,
+                    country=target_country,
+                    ciiu_codes=ciiu_codes,
+                    keywords=keywords,
+                ),
+                sql_adapter.count_lakehouse_companies(
+                    country=target_country,
+                    city=target_city,
+                    ciiu_codes=ciiu_codes,
+                    keywords=keywords,
+                ) if hasattr(sql_adapter, "count_lakehouse_companies") else 0,
             )
-            sql_nat = sql_adapter.count_cached_fresh_leads(
-                city="Nacional",
-                country=target_country,
-                ciiu_codes=ciiu_codes,
-                keywords=keywords,
+            sql_nat = max(
+                sql_adapter.count_cached_fresh_leads(
+                    city="Nacional",
+                    country=target_country,
+                    ciiu_codes=ciiu_codes,
+                    keywords=keywords,
+                ),
+                sql_adapter.count_lakehouse_companies(
+                    country=target_country,
+                    city="Nacional",
+                    ciiu_codes=ciiu_codes,
+                    keywords=keywords,
+                ) if hasattr(sql_adapter, "count_lakehouse_companies") else 0,
             )
         except Exception as sql_err:
             logger.warning(f"Lakehouse depth count failed for {target_country}: {sql_err}")
@@ -587,16 +603,20 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
         if target_country == "CO":
             from src.adapters.registries.colombia.supersociedades_soda_adapter import SupersociedadesSodaAdapter
             from src.adapters.registries.colombia.secop_harvester_adapter import SecopHarvesterAdapter
+            from src.adapters.registries.colombia.rues_soda_adapter import RuesSodaAdapter
 
             soda_adapter = SupersociedadesSodaAdapter()
             secop_adapter = SecopHarvesterAdapter()
+            rues_adapter = RuesSodaAdapter()
             adapter_local = max(
                 soda_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
                 secop_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
+                rues_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
             )
             adapter_nat = max(
                 soda_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
                 secop_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
+                rues_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
             )
         elif target_country == "DO":
             from src.adapters.registries.dominican_republic.dgcp_dr_adapter import DgcpDrAdapter

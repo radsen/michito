@@ -515,6 +515,8 @@ class GenerateProspectsUseCase:
         supersociedades_harvester: Optional[Any] = None,
         dgii_harvester: Optional[Any] = None,
         supercias_harvester: Optional[Any] = None,
+        rues_harvester: Optional[Any] = None,
+        places_harvester: Optional[Any] = None,
         order_repository: Optional[Any] = None,
         relevance_reviewer: Optional[Any] = None,
     ):
@@ -531,7 +533,17 @@ class GenerateProspectsUseCase:
         self.supersociedades_harvester = supersociedades_harvester or SupersociedadesSodaAdapter()
         self.dgii_harvester = dgii_harvester or DgiiRncAdapter()
         self.supercias_harvester = supercias_harvester or SuperciasEcuadorAdapter()
+        if rues_harvester is not None:
+            self.rues_harvester = rues_harvester
+        else:
+            from src.adapters.registries.colombia.rues_soda_adapter import RuesSodaAdapter
+            self.rues_harvester = RuesSodaAdapter()
         self.order_repository = order_repository
+        if places_harvester is not None:
+            self.places_harvester = places_harvester
+        else:
+            from src.adapters.harvesters.google_places_discovery_adapter import GooglePlacesDiscoveryAdapter
+            self.places_harvester = GooglePlacesDiscoveryAdapter(sql_adapter=self.order_repository)
         if relevance_reviewer is not None:
             self.relevance_reviewer = relevance_reviewer
         else:
@@ -1301,6 +1313,87 @@ class GenerateProspectsUseCase:
                                 break
                         if len(raw_candidates) >= ring_target_candidates:
                             break
+
+                    # E. Layer 1 Country-Agnostic Lakehouse Open-Data Search ($0 — RUES / DGII RNC / SRI RUC)
+                    if (
+                        len(raw_candidates) < ring_target_candidates
+                        and self.order_repository
+                        and hasattr(self.order_repository, "search_lakehouse_companies")
+                    ):
+                        try:
+                            existing_ids = {
+                                str(r.get("nit") or r.get("rnc") or r.get("ruc") or r.get("tax_id") or "")
+                                for r in raw_candidates
+                            }
+                            l1_lakehouse = self.order_repository.search_lakehouse_companies(
+                                country=c_code,
+                                city=target_city,
+                                ciiu_codes=target_ciiu_codes,
+                                keywords=keywords_include,
+                                limit=max(ring_target_candidates - len(raw_candidates), 20),
+                                exclude_tax_ids=existing_ids,
+                            )
+                            for l1_c in l1_lakehouse:
+                                tid = str(l1_c.get("tax_id") or l1_c.get("nit") or "")
+                                if tid and tid not in existing_ids:
+                                    existing_ids.add(tid)
+                                    r_m, badge = loc_hierarchy.get_ring_for_city(l1_c.get("city") or target_city)
+                                    l1_c.setdefault("concentric_ring", f"ring_{r_m}")
+                                    l1_c.setdefault("fulfillment_match_type", badge)
+                                    raw_candidates.append(l1_c)
+                        except Exception as l1_err:
+                            print(f"[GenerateProspects] Layer 1 Lakehouse company search note: {l1_err}")
+
+                    # F. Layer 1 Live Confecámaras RUES Open Data (🇨🇴 c82u-588k, $0 SODA API)
+                    if c_code == "CO" and len(raw_candidates) < ring_target_candidates and self.rues_harvester:
+                        try:
+                            rues_rows = self.rues_harvester.fetch_candidates(
+                                city=target_city,
+                                limit=max(ring_target_candidates - len(raw_candidates), 20),
+                                include_keywords=keywords_include,
+                                exclude_keywords=keywords_exclude,
+                                ciiu_codes=target_ciiu_codes,
+                            )
+                            existing_ids = {
+                                str(r.get("nit") or r.get("tax_id") or "")
+                                for r in raw_candidates
+                            }
+                            for rr in rues_rows:
+                                tid = str(rr.get("nit") or rr.get("tax_id") or "")
+                                if tid and tid not in existing_ids:
+                                    existing_ids.add(tid)
+                                    r_m, badge = loc_hierarchy.get_ring_for_city(rr.get("city") or target_city)
+                                    rr.setdefault("concentric_ring", f"ring_{r_m}")
+                                    rr.setdefault("fulfillment_match_type", badge)
+                                    raw_candidates.append(rr)
+                        except Exception as rues_err:
+                            print(f"[GenerateProspects] RUES Open Data probe note: {rues_err}")
+
+                    # G. Layer 3 Last-Resort Commercial Discovery (Google Places — OFF by default via system_settings)
+                    if len(raw_candidates) < t_quota and self.places_harvester:
+                        try:
+                            existing_ids = {
+                                str(r.get("nit") or r.get("rnc") or r.get("ruc") or r.get("tax_id") or "")
+                                for r in raw_candidates
+                            }
+                            places_rows = self.places_harvester.fetch_candidates(
+                                country=c_code,
+                                city=target_city,
+                                include_keywords=keywords_include,
+                                offer_description=offer_description or rfq_specifications,
+                                limit=max(t_quota - len(raw_candidates), 10),
+                                exclude_tax_ids=existing_ids,
+                            )
+                            for pr in places_rows:
+                                tid = str(pr.get("tax_id") or pr.get("nit") or "")
+                                if tid and tid not in existing_ids:
+                                    existing_ids.add(tid)
+                                    r_m, badge = loc_hierarchy.get_ring_for_city(pr.get("city") or target_city)
+                                    pr.setdefault("concentric_ring", f"ring_{r_m}")
+                                    pr.setdefault("fulfillment_match_type", badge)
+                                    raw_candidates.append(pr)
+                        except Exception as places_err:
+                            print(f"[GenerateProspects] Layer 3 Places discovery note: {places_err}")
 
             # Asymmetric Ingestion: Persist 100% of discovered raw candidates to the Lakehouse
             # Turns every search into a permanent, multi-contact compounding data asset in PostgreSQL
