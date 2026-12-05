@@ -46,7 +46,7 @@ def test_job_runner_paid_order_delivers_files():
          patch("src.entrypoints.workers.job_runner.DeliverOrderUseCase") as MockDeliver:
 
         mock_sql = MagicMock()
-        mock_sql.get_order.return_value = {
+        initial_order = {
             "order_id": "ord_test_flow",
             "status": "paid",
             "payment": {"status": "approved"},
@@ -54,6 +54,13 @@ def test_job_runner_paid_order_delivers_files():
             "delivery": {},
             "request": {"limit": 10},
         }
+        completed_order = {
+            **initial_order,
+            "verified_yield": 10,
+            "deliverables_ready": True,
+            "delivery": {"csv_path": "/tmp/ord_test_flow.csv", "total_qualified": 10},
+        }
+        mock_sql.get_order.side_effect = [initial_order, completed_order]
         MockSql.return_value = mock_sql
 
         mock_daemon = MagicMock()
@@ -80,7 +87,7 @@ def test_job_runner_unpaid_intake_sets_ready_for_review_without_premature_delive
          patch("src.entrypoints.workers.job_runner.OmnichannelDeliveryAdapter") as MockDelivery:
 
         mock_sql = MagicMock()
-        mock_sql.get_order.return_value = {
+        initial_unpaid = {
             "order_id": "ord_test_unpaid",
             "status": "intake_submitted",
             "payment": {"status": "pending"},
@@ -88,6 +95,14 @@ def test_job_runner_unpaid_intake_sets_ready_for_review_without_premature_delive
             "delivery": {},
             "request": {"limit": 10},
         }
+        ready_unpaid = {
+            **initial_unpaid,
+            "status": "awaiting_payment",
+            "verified_yield": 10,
+            "deliverables_ready": True,
+            "delivery": {"total_qualified": 10, "deliverables_ready": True},
+        }
+        mock_sql.get_order.side_effect = [initial_unpaid, ready_unpaid, ready_unpaid]
         MockSql.return_value = mock_sql
 
         mock_daemon = MagicMock()
