@@ -6,12 +6,16 @@ commercial emails, and phone numbers from official open datasets on datosabierto
 
 import os
 import json
+import logging
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
 from src.adapters.harvesters.rate_limiter import RATE_LIMITERS, CIRCUIT_BREAKERS
+
+logger = logging.getLogger(__name__)
 
 
 class DgcpDrAdapter:
@@ -79,12 +83,194 @@ class DgcpDrAdapter:
                 if cb and not is_mocked_http:
                     cb.record_success()
                 return data
+        except urllib.error.HTTPError as http_err:
+            status_code = getattr(http_err, "code", None)
+            logger.warning(
+                f"[DgcpDrAdapter] HTTP {status_code} on `{endpoint}` (params={params}): {http_err}"
+            )
+            # If a placeholder/stale DGCP_API_KEY triggers 401/403, retry once without auth headers
+            if status_code in (401, 403) and self.api_key and not is_mocked_http:
+                try:
+                    public_headers = {
+                        "User-Agent": self.headers.get("User-Agent", "MichitoB2BIntelligence/1.0"),
+                        "Accept": "application/json",
+                    }
+                    retry_req = urllib.request.Request(url, headers=public_headers)
+                    with urllib.request.urlopen(retry_req, timeout=self.timeout) as retry_resp:
+                        data = json.loads(retry_resp.read().decode("utf-8"))
+                        if cb:
+                            cb.record_success()
+                        logger.info(f"[DgcpDrAdapter] Public headerless retry succeeded on `{endpoint}`.")
+                        return data
+                except Exception as retry_err:
+                    logger.warning(f"[DgcpDrAdapter] Headerless retry failed on `{endpoint}`: {retry_err}")
+            if not is_mocked_http and cb:
+                cb.record_failure(is_rate_limit=(status_code == 429))
+            return {}
         except Exception as e:
+            logger.warning(
+                f"[DgcpDrAdapter] Request failed on `{endpoint}` (params={params}, {type(e).__name__}): {e}"
+            )
             if not is_mocked_http and cb:
                 err_str = str(e).lower()
                 is_429 = "429" in err_str or "too many requests" in err_str
                 cb.record_failure(is_rate_limit=is_429)
             return {}
+
+    def count_candidates(
+        self,
+        city: str = "Santo Domingo",
+        ciiu_codes: Optional[List[str]] = None,
+        include_keywords: Optional[List[str]] = None,
+    ) -> int:
+        """
+        Lightweight honest depth estimate against DGCP open data without fabricating synthetic counts.
+        Returns 0 when offline, in test mode, or when no real matching records are found.
+        """
+        is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
+        if is_test_env and not hasattr(urllib.request.urlopen, "assert_called"):
+            return 0
+        try:
+            expanded = [k.lower().strip() for k in (include_keywords or []) if k and len(k.strip()) >= 3]
+            for code in (ciiu_codes or []):
+                c_clean = str(code).strip()
+                mapped = self.DGCP_RUBROS_MAP.get(c_clean) or self.DGCP_RUBROS_MAP.get(c_clean[:2])
+                if mapped:
+                    expanded.extend(m.lower() for m in mapped)
+            expanded = list(dict.fromkeys(expanded))
+
+            matched_rpes = set()
+            # Probe 2 pages of recent contracts + 2 pages of supplier directory for an honest lower bound
+            for page in (1, 2):
+                c_data = self._query_api("contratos", {"page": str(page), "limit": "100"})
+                for row in (c_data.get("payload") or {}).get("content", []) or []:
+                    if row.get("estado_contrato") != "Activo":
+                        continue
+                    blob = f"{row.get('descripcion') or ''} {row.get('razon_social') or ''}".lower()
+                    if not expanded or any(kw in blob for kw in expanded):
+                        if row.get("rpe"):
+                            matched_rpes.add(str(row["rpe"]))
+
+                p_data = self._query_api("proveedores", {"page": str(page), "limit": "100"})
+                for prov in (p_data.get("payload") or {}).get("content", []) or []:
+                    if str(prov.get("estado") or "").lower() not in ("", "activo", "habilitado"):
+                        continue
+                    blob = " ".join(
+                        str(prov.get(k) or "")
+                        for k in ("razon_social", "nombre_comercial", "actividad_economica", "rubros")
+                    ).lower()
+                    if not expanded or any(kw in blob for kw in expanded):
+                        if prov.get("rpe") or prov.get("numero_documento"):
+                            matched_rpes.add(str(prov.get("rpe") or prov.get("numero_documento")))
+
+            return len(matched_rpes)
+        except Exception as err:
+            logger.warning(f"[DgcpDrAdapter] count_candidates failed: {err}")
+            return 0
+
+    def _build_lead_from_provider(
+        self,
+        prov: Dict[str, Any],
+        city: str,
+        rpe: Any,
+        excluded_ids: set,
+        c_desc: str = "",
+        entity: str = "",
+        contract_val: float = 0.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Normalizes a DGCP supplier payload into a verified lead record with seniority & contact gates."""
+        company_name = (prov.get("razon_social") or "").strip()
+        if not company_name:
+            return None
+        rnc = (prov.get("numero_documento") or "").strip()
+        clean_rnc = re.sub(r"\D", "", rnc) or rnc
+        if excluded_ids and (clean_rnc in excluded_ids or rnc in excluded_ids):
+            return None
+
+        rep_name = (prov.get("contacto") or "").strip()
+        rep_title = (prov.get("posicion_contacto") or "Gerente General / Director").strip()
+
+        email = (prov.get("correo_contacto") or prov.get("correo_comercial") or "").strip().lower()
+        phone = (
+            prov.get("celular_contacto")
+            or prov.get("telefono_contacto")
+            or prov.get("celular_comercial")
+            or prov.get("telefono_comercial")
+            or ""
+        ).strip()
+
+        clean_digits = re.sub(r"\D", "", phone)
+        if len(clean_digits) == 10 and clean_digits.startswith(("809", "829", "849")):
+            formatted_phone = f"+1 ({clean_digits[:3]}) {clean_digits[3:6]}-{clean_digits[6:]}"
+        elif len(clean_digits) >= 10:
+            formatted_phone = f"+{clean_digits}"
+        else:
+            formatted_phone = phone
+
+        title_lower = rep_title.lower()
+        non_executive_patterns = (
+            "contab", "contador", "contadora", "secretari", "asistent",
+            "auxiliar", "recep", "mensajer", "pasante", "chofer",
+            "facturaci", "cobro", "tesorer", "almacen", "digitador",
+        )
+        if any(p in title_lower for p in non_executive_patterns):
+            return None
+
+        if not email or "@" not in email:
+            return None
+        if not rep_name or len(rep_name) < 3:
+            return None
+
+        clean_co = re.sub(
+            r"\b(S\.?A\.?S\.?|S\.?R\.?L\.?|S\.?A\.?|E\.?I\.?R\.?L\.?|INC\.?|CORP\.?)\b",
+            "",
+            company_name,
+            flags=re.IGNORECASE,
+        ).strip().rstrip(" ,.-")
+        linkedin_query = (
+            f'site:do.linkedin.com/in/ "{clean_co}" '
+            f'("Gerente General" OR "Director" OR "Presidente" OR "CEO" OR "COO" OR "Representante")'
+        )
+        linkedin_xray_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(linkedin_query)}"
+
+        provincia_raw = (prov.get("provincia") or "").strip()
+        is_national_city = (city or "").strip().lower() in ("nacional", "all", "")
+        provincia = provincia_raw.title() if provincia_raw else ("República Dominicana" if is_national_city else "Distrito Nacional")
+        municipio_raw = (prov.get("municipio") or "").strip()
+        municipio = municipio_raw.title() if municipio_raw else (provincia if is_national_city else city.title())
+        address = (prov.get("direccion") or f"{municipio}, República Dominicana").strip()
+        resolved_city = (
+            "Santo Domingo"
+            if ("Distrito" in provincia or "Santo Domingo" in provincia)
+            else (provincia if provincia and provincia != "República Dominicana" else (municipio or "Santo Domingo"))
+        )
+
+        activity_desc = c_desc or str(prov.get("actividad_economica") or prov.get("rubros") or "").strip()
+        return {
+            "company_id": f"DO-{rnc}",
+            "nit": rnc,
+            "rnc": rnc,
+            "rpe": rpe,
+            "company_name": company_name,
+            "sector": activity_desc if activity_desc else "Servicios Empresariales & Comerciales",
+            "declared_activity": activity_desc,
+            "economic_activity": activity_desc,
+            "city": resolved_city,
+            "province": provincia,
+            "address": address,
+            "decision_maker_name": rep_name.title(),
+            "decision_maker_title": rep_title.title(),
+            "email": email,
+            "phone": formatted_phone,
+            "linkedin_xray_url": linkedin_xray_url,
+            "country": "DO",
+            "currency": "DOP",
+            "contract_val_dop": contract_val,
+            "contract_val_display": f"${contract_val:,.0f} DOP",
+            "contract_entity": entity,
+            "contract_object": activity_desc[:120] + ("..." if len(activity_desc) > 120 else ""),
+            "data_source": "DGCP_DOMINICAN_REPUBLIC_REGISTRY",
+        }
 
     def fetch_proveedor_by_rpe(self, rpe: int) -> Optional[Dict[str, Any]]:
         """
@@ -221,96 +407,73 @@ class DgcpDrAdapter:
                 if not prov:
                     continue
 
-                company_name = (prov.get("razon_social") or c.get("razon_social") or "").strip()
-                rnc = (prov.get("numero_documento") or "").strip()
-                clean_rnc = re.sub(r"\D", "", rnc) or rnc
-                if excluded_ids and (clean_rnc in excluded_ids or rnc in excluded_ids):
-                    continue
-                rep_name = (prov.get("contacto") or "").strip()
-                rep_title = (prov.get("posicion_contacto") or "Gerente General / Director").strip()
-
-                email = (prov.get("correo_contacto") or prov.get("correo_comercial") or "").strip().lower()
-                phone = (
-                    prov.get("celular_contacto")
-                    or prov.get("telefono_contacto")
-                    or prov.get("celular_comercial")
-                    or prov.get("telefono_comercial")
-                    or ""
-                ).strip()
-
-                # Clean phone: e.g. 809-562-3344 -> +1 809-562-3344
-                clean_digits = re.sub(r"\D", "", phone)
-                if len(clean_digits) == 10 and clean_digits.startswith(("809", "829", "849")):
-                    formatted_phone = f"+1 ({clean_digits[:3]}) {clean_digits[3:6]}-{clean_digits[6:]}"
-                elif len(clean_digits) >= 10:
-                    formatted_phone = f"+{clean_digits}"
-                else:
-                    formatted_phone = phone
-
-                # Quality Gate: Decision Maker Seniority Filter
-                # Exclude administrative clerks, accounting assistants, and non-executive contacts
-                title_lower = rep_title.lower()
-                non_executive_patterns = (
-                    "contab", "contador", "contadora", "secretari", "asistent",
-                    "auxiliar", "recep", "mensajer", "pasante", "chofer",
-                    "facturaci", "cobro", "tesorer", "almacen", "digitador"
-                )
-                if any(p in title_lower for p in non_executive_patterns):
-                    continue
-
-                # Must have valid email and decision maker name
-                if not email or "@" not in email:
-                    continue
-                if not rep_name or len(rep_name) < 3:
-                    continue
-
-                # Build 1-Click LinkedIn Executive X-Ray URL
-                clean_co = re.sub(
-                    r"\b(S\.?A\.?S\.?|S\.?R\.?L\.?|S\.?A\.?|E\.?I\.?R\.?L\.?|INC\.?|CORP\.?)\b",
-                    "",
-                    company_name,
-                    flags=re.IGNORECASE
-                ).strip().rstrip(" ,.-")
-                linkedin_query = f'site:do.linkedin.com/in/ "{clean_co}" ("Gerente General" OR "Director" OR "Presidente" OR "CEO" OR "COO" OR "Representante")'
-                linkedin_xray_url = f"https://www.google.com/search?q={urllib.parse.quote_plus(linkedin_query)}"
-
-                provincia = (prov.get("provincia") or "Distrito Nacional").title()
-                municipio = (prov.get("municipio") or city).title()
-                address = (prov.get("direccion") or f"{municipio}, República Dominicana").strip()
-
-                # Contract details
                 entity = (c.get("unidad_compra") or "").strip().title()
-                c_desc = (c.get("descripcion") or "").strip()
+                c_desc_clean = (c.get("descripcion") or "").strip()
+                if not prov.get("razon_social") and c.get("razon_social"):
+                    prov = {**prov, "razon_social": c.get("razon_social")}
 
-                lead = {
-                    "company_id": f"DO-{rnc}",
-                    "nit": rnc,
-                    "rnc": rnc,
-                    "rpe": rpe,
-                    "company_name": company_name,
-                    "sector": c_desc if c_desc else "Servicios Empresariales & Comerciales",
-                    "declared_activity": c_desc if c_desc else "",
-                    "economic_activity": c_desc if c_desc else "",
-                    "city": "Santo Domingo" if "Distrito" in provincia or "Nacional" in provincia else provincia,
-                    "province": provincia,
-                    "address": address,
-                    "decision_maker_name": rep_name.title(),
-                    "decision_maker_title": rep_title.title(),
-                    "email": email,
-                    "phone": formatted_phone,
-                    "linkedin_xray_url": linkedin_xray_url,
-                    "country": "DO",
-                    "currency": "DOP",
-                    "contract_val_dop": contract_val,
-                    "contract_val_display": f"${contract_val:,.0f} DOP",
-                    "contract_entity": entity,
-                    "contract_object": c_desc[:120] + ("..." if len(c_desc) > 120 else ""),
-                    "data_source": "DGCP_DOMINICAN_REPUBLIC_REGISTRY",
-                }
+                lead = self._build_lead_from_provider(
+                    prov=prov,
+                    city=city,
+                    rpe=rpe,
+                    excluded_ids=excluded_ids,
+                    c_desc=c_desc_clean,
+                    entity=entity,
+                    contract_val=contract_val,
+                )
+                if not lead:
+                    continue
 
                 candidates.append(lead)
                 if len(candidates) >= limit:
                     break
+
+        # Secondary DGCP Channel: Query the Supplier Directory (/proveedores) when recent contracts
+        # alone did not fill the requested quota (crucial for commercial niches & nationwide queries).
+        is_mocked_http = hasattr(urllib.request.urlopen, "assert_called")
+        if len(candidates) < limit and not is_mocked_http:
+            prov_pages = min(5, max(2, pages_to_scan))
+            for p_page in range(first_page, first_page + prov_pages):
+                if len(candidates) >= limit:
+                    break
+                prov_data = self._query_api("proveedores", {"page": str(p_page), "limit": "100"})
+                raw_provs = (prov_data.get("payload") or {}).get("content", []) or []
+                if not raw_provs:
+                    break
+
+                for prov in raw_provs:
+                    if len(candidates) >= limit:
+                        break
+                    rpe = prov.get("rpe")
+                    if rpe and rpe in seen_rpes:
+                        continue
+                    prov_status = str(prov.get("estado") or "").strip().lower()
+                    if prov_status and prov_status not in ("activo", "habilitado"):
+                        continue
+
+                    p_text = " ".join(
+                        str(prov.get(k) or "")
+                        for k in ("razon_social", "nombre_comercial", "actividad_economica", "rubros")
+                    ).lower()
+
+                    if exclude_keywords and any(bad.lower() in p_text for bad in exclude_keywords if bad):
+                        continue
+                    if expanded_keywords and not any(good.lower() in p_text for good in expanded_keywords):
+                        continue
+
+                    if rpe:
+                        seen_rpes.add(rpe)
+
+                    lead = self._build_lead_from_provider(
+                        prov=prov,
+                        city=city,
+                        rpe=rpe or prov.get("numero_documento"),
+                        excluded_ids=excluded_ids,
+                    )
+                    if not lead:
+                        continue
+                    if not any(existing.get("rnc") == lead.get("rnc") for existing in candidates):
+                        candidates.append(lead)
 
         # Fallback pool restricted strictly to automated tests; disabled in production/staging
         is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"

@@ -25,6 +25,7 @@ interface SampleTeaserTableProps {
   country?: string;
   requestedLeads?: number;
   isPaid?: boolean;
+  canPay?: boolean;
   xlsxUrl?: string | null;
   csvUrl?: string | null;
   pdfUrl?: string | null;
@@ -40,6 +41,7 @@ export const SampleTeaserTable: React.FC<SampleTeaserTableProps> = ({
   country,
   requestedLeads,
   isPaid,
+  canPay = true,
   xlsxUrl,
   csvUrl,
   pdfUrl,
@@ -329,7 +331,7 @@ export const SampleTeaserTable: React.FC<SampleTeaserTableProps> = ({
             )}
           </div>
         </div>
-      ) : (
+      ) : canPay && totalLeads > 0 ? (
         <div className="teaser-unlock-bar">
           <div className="unlock-info">
             <Lock className="w-5 h-5 text-amber-400" />
@@ -358,7 +360,7 @@ export const SampleTeaserTable: React.FC<SampleTeaserTableProps> = ({
             </span>
           </button>
         </div>
-      )}
+      ) : null}
     </div>
   );
 };

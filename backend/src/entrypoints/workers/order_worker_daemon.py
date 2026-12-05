@@ -337,15 +337,19 @@ class OrderWorkerDaemon:
             if req.get("rfq_specifications"):
                 exec_kwargs["rfq_specifications"] = req.get("rfq_specifications")
             
-            # Geographic scope detection and national elevation
-            req_city = (req.get("city") or "").lower()
-            req_desc = (req.get("offer_description") or "").lower()
-            if (
-                req.get("geographic_scope") == "national"
-                or any(k in req_city for k in ("nacional", "colombia", "todo el pais", "todo el país"))
-                or any(k in req_desc for k in ("toda colombia", "todo colombia", "todo el pais", "todo el país", "cobertura nacional", "nivel nacional"))
+            # Country-agnostic geographic scope detection and national elevation
+            from src.application.services.location_taxonomy_service import is_national_scope_request
+            combined_scope_text = " ".join(
+                filter(None, [req.get("offer_description"), req.get("rfq_specifications"), " ".join(req.get("keywords_include") or [])])
+            )
+            if is_national_scope_request(
+                city=req.get("city"),
+                text=combined_scope_text,
+                geographic_scope=req.get("geographic_scope"),
             ):
                 exec_kwargs["geographic_scope"] = "national"
+                if (req.get("city") or "").strip().lower() in ("", "cobertura nacional", "nacional", "all"):
+                    exec_kwargs["city"] = "Nacional"
             elif req.get("geographic_scope"):
                 exec_kwargs["geographic_scope"] = req.get("geographic_scope")
 
@@ -417,6 +421,7 @@ class OrderWorkerDaemon:
                     "proposed_negative_terms": relevance_audit.get("proposed_negative_terms") or [],
                 }
                 created_review_id = f"hitl_{order_id}"
+                hitl_already_open = False
                 if hasattr(self.order_repository, "create_hitl_review_item"):
                     try:
                         created_hitl = self.order_repository.create_hitl_review_item(
@@ -432,13 +437,20 @@ class OrderWorkerDaemon:
                             rejected_count=int(relevance_audit.get("total_rejected", 0)),
                             summary_payload=hitl_summary,
                         )
-                        if isinstance(created_hitl, dict) and created_hitl.get("review_id"):
-                            created_review_id = created_hitl["review_id"]
-                            relevance_audit["hitl_review_id"] = created_review_id
+                        if isinstance(created_hitl, dict):
+                            if created_hitl.get("review_id"):
+                                created_review_id = created_hitl["review_id"]
+                                relevance_audit["hitl_review_id"] = created_review_id
+                            hitl_already_open = bool(created_hitl.get("already_open", False))
                     except Exception as hitl_db_err:
                         logger.warning(f"[WorkerDaemon] HITL DB record skipped for `{order_id}`: {hitl_db_err}")
 
-                if hasattr(self.alert_dispatcher, "send_hitl_review_card"):
+                if hitl_already_open:
+                    logger.info(
+                        f"[WorkerDaemon] Open HITL review `{created_review_id}` already exists for `{order_id}`; "
+                        f"suppressing duplicate P1 Slack alert."
+                    )
+                elif hasattr(self.alert_dispatcher, "send_hitl_review_card"):
                     try:
                         self.alert_dispatcher.send_hitl_review_card(
                             review_id=created_review_id,

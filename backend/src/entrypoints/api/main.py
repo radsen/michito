@@ -558,54 +558,95 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
     modality_label = "Homologación de Proveedores (RFQ)" if is_procurement else "Prospección Comercial (Clientes)"
 
     # Fast probe queries
+    # Country-agnostic depth probing: query Lakehouse + active country's statutory adapters.
+    # NEVER fabricate synthetic placeholder counts (e.g. 35/200/28) when actual counts are 0.
     local_sample = 0
     national_sample = 0
-
-    if target_country == "CO":
+    sql_local = 0
+    sql_nat = 0
+    if sql_adapter:
         try:
+            sql_local = sql_adapter.count_cached_fresh_leads(
+                city=target_city,
+                country=target_country,
+                ciiu_codes=ciiu_codes,
+                keywords=keywords,
+            )
+            sql_nat = sql_adapter.count_cached_fresh_leads(
+                city="Nacional",
+                country=target_country,
+                ciiu_codes=ciiu_codes,
+                keywords=keywords,
+            )
+        except Exception as sql_err:
+            logger.warning(f"Lakehouse depth count failed for {target_country}: {sql_err}")
+
+    adapter_local = 0
+    adapter_nat = 0
+    try:
+        if target_country == "CO":
             from src.adapters.registries.colombia.supersociedades_soda_adapter import SupersociedadesSodaAdapter
             from src.adapters.registries.colombia.secop_harvester_adapter import SecopHarvesterAdapter
 
             soda_adapter = SupersociedadesSodaAdapter()
             secop_adapter = SecopHarvesterAdapter()
+            adapter_local = max(
+                soda_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
+                secop_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
+            )
+            adapter_nat = max(
+                soda_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
+                secop_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
+            )
+        elif target_country == "DO":
+            from src.adapters.registries.dominican_republic.dgcp_dr_adapter import DgcpDrAdapter
 
-            soda_count = soda_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords)
-            secop_count = secop_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords)
-            sql_count = sql_adapter.count_cached_fresh_leads(city=target_city, country="CO", ciiu_codes=ciiu_codes, keywords=keywords) if sql_adapter else 0
+            dgcp_adapter = DgcpDrAdapter()
+            adapter_local = dgcp_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords)
+            adapter_nat = dgcp_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords)
+        elif target_country == "EC":
+            from src.adapters.registries.ecuador.sercop_ecuador_adapter import SercopEcuadorAdapter
 
-            local_sample = max(soda_count, secop_count, sql_count)
+            sercop_adapter = SercopEcuadorAdapter()
+            adapter_local = sercop_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords)
+            adapter_nat = sercop_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords)
+    except Exception as err:
+        logger.warning(f"Statutory probe depth encountered error for {target_country}: {err}")
 
-            # National count probe
-            soda_nat = soda_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords)
-            secop_nat = secop_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords)
-            national_sample = max(soda_nat, secop_nat, local_sample * 4)
-        except Exception as err:
-            logger.warning(f"Colombia probe depth encountered error: {err}")
-            local_sample = 45
-            national_sample = 250
-    else:
-        local_sample = 35
-        national_sample = 200
+    local_sample = max(adapter_local, sql_local)
+    national_sample = max(adapter_nat, sql_nat, local_sample)
 
-    if local_sample == 0 and ciiu_codes:
-        local_sample = 28
-    if national_sample == 0:
-        national_sample = max(150, local_sample * 3)
+    # Detect whether the buyer's prompt itself asks for nationwide coverage
+    from src.application.services.location_taxonomy_service import is_national_scope_request
+    prompt_is_national = is_national_scope_request(city=target_city, text=clean_prompt)
+    effective_sample = national_sample if prompt_is_national else local_sample
+    if prompt_is_national:
+        target_city = "Nacional"
 
-    is_limited = local_sample < 100
-    if local_sample < 35:
-        recommended_max = 25
-        advice = f"Encontramos aproximadamente {local_sample} empresas activas en {target_city}. Para pedidos de mayor volumen, te recomendamos seleccionar Cobertura Nacional."
-    elif local_sample < 100:
-        recommended_max = 50
-        advice = f"El mercado en {target_city} cuenta con ~{local_sample} empresas verificadas. Cuota recomendada: 25 a 50 leads."
-    elif local_sample < 250:
+    is_limited = effective_sample < 100
+    if effective_sample == 0:
+        recommended_max = 100 if prompt_is_national else 50
+        advice = (
+            f"Este nicho en {target_city} ({target_country}) es altamente especializado y requiere auditoría "
+            f"profunda en múltiples fuentes oficiales. Michito solo te cobrará por las cuentas verificadas que "
+            f"superen el filtro de calidad (sin cobro si no hay coincidencias)."
+        )
+    elif effective_sample < 35:
+        recommended_max = 50 if prompt_is_national else 25
+        advice = (
+            f"Encontramos aproximadamente {effective_sample} empresas activas en {target_city}. "
+            f"Para pedidos de mayor volumen, te recomendamos seleccionar Cobertura Nacional."
+        )
+    elif effective_sample < 100:
+        recommended_max = 100 if prompt_is_national else 50
+        advice = f"El mercado en {target_city} cuenta con ~{effective_sample} empresas verificadas. Cuota recomendada: 25 a {recommended_max} leads."
+    elif effective_sample < 250:
         recommended_max = 100
-        advice = f"Mercado verificado de ~{local_sample} empresas en {target_city}. Cuota recomendada: hasta 100 leads."
+        advice = f"Mercado verificado de ~{effective_sample} empresas en {target_city}. Cuota recomendada: hasta 100 leads."
     else:
         recommended_max = 500
         is_limited = False
-        advice = f"Mercado amplio con más de {local_sample} empresas registradas en {target_city}."
+        advice = f"Mercado amplio con más de {effective_sample} empresas registradas en {target_city}."
 
     return {
         "status": "success",
@@ -961,31 +1002,42 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
         elif isinstance(raw_sector, str):
             resolved_sector = raw_sector
 
+        from src.application.services.location_taxonomy_service import is_national_scope_request
+
         resolved_ciius = payload.request.target_ciiu_codes or []
         resolved_keywords = payload.request.keywords_include or []
         resolved_scope = payload.request.geographic_scope or "metro_area"
-        req_city_lower = (payload.request.city or "").lower()
-        req_desc_lower = (payload.request.offer_description or "").lower()
+        combined_scope_text = " ".join(
+            filter(
+                None,
+                [
+                    payload.request.offer_description,
+                    payload.request.rfq_specifications,
+                    " ".join(resolved_keywords),
+                ],
+            )
+        )
 
-        # National scope elevation
-        if (
-            resolved_scope == "national"
-            or any(k in req_city_lower for k in ("nacional", "colombia", "todo el pais", "todo el país"))
-            or any(k in req_desc_lower for k in ("toda colombia", "todo colombia", "todo el pais", "todo el país", "cobertura nacional", "nivel nacional"))
+        # Country-agnostic national scope elevation
+        if is_national_scope_request(
+            city=payload.request.city,
+            text=combined_scope_text,
+            geographic_scope=resolved_scope,
         ):
             resolved_scope = "national"
 
-        resolved_city = payload.request.city or "Medellín"
-        if "cobertura nacional" in resolved_city.lower():
+        resolved_city = payload.request.city or ("Nacional" if resolved_scope == "national" else "Medellín")
+        if "cobertura nacional" in resolved_city.lower() or resolved_scope == "national":
             resolved_city = "Nacional"
 
         # Sanitize single long raw prompt in keywords_include if passed by web wizard
         if resolved_keywords and len(resolved_keywords[0]) > 60:
+            raw_prompt_before_clean = resolved_keywords[0]
             try:
                 from src.application.services.brief_parser_service import BriefParserService
                 bp = BriefParserService(sql_adapter=sql_adapter)
                 parsed_intent = bp.parse_brief(
-                    resolved_keywords[0],
+                    raw_prompt_before_clean,
                     explicit_directionality=payload.request.directionality,
                 )
                 if parsed_intent.get("keywords_include"):
@@ -995,18 +1047,25 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
                 if not payload.request.directionality and parsed_intent.get("directionality"):
                     payload.request.directionality = parsed_intent["directionality"]
 
+                # Re-evaluate national scope on original full prompt
+                if is_national_scope_request(city=resolved_city, text=raw_prompt_before_clean, geographic_scope=resolved_scope):
+                    resolved_scope = "national"
+
                 # Spatial Resolution alignment: If prompt explicitly specifies DO, EC or specific geography
                 detected_locs = parsed_intent.get("locations") or []
                 if detected_locs:
                     primary_loc = detected_locs[0]
                     detected_country = primary_loc.get("country")
-                    raw_text_lower = resolved_keywords[0].lower()
+                    raw_text_lower = raw_prompt_before_clean.lower()
                     if detected_country and detected_country in ("DO", "EC"):
                         if any(k in raw_text_lower for k in ("republica", "república", "dominicana", "santo domingo", "santiago", "punta cana", "quito", "guayaquil", "cuenca", "ecuador", "rd")):
                             payload.request.country = detected_country
-                            resolved_city = primary_loc.get("city") or ("Santo Domingo" if detected_country == "DO" else "Quito")
+                            if resolved_scope == "national":
+                                resolved_city = "Nacional"
+                            else:
+                                resolved_city = primary_loc.get("city") or ("Santo Domingo" if detected_country == "DO" else "Quito")
                             currency = "USD" if detected_country == "EC" else "DOP"
-                    elif detected_country == "CO" and any(k in raw_text_lower for k in ("bogota", "bogotá", "medellin", "medellín", "cali", "barranquilla", "cartagena", "bucaramanga", "pereira")):
+                    elif detected_country == "CO" and resolved_scope != "national" and any(k in raw_text_lower for k in ("bogota", "bogotá", "medellin", "medellín", "cali", "barranquilla", "cartagena", "bucaramanga", "pereira")):
                         resolved_city = primary_loc.get("city", resolved_city)
             except Exception as e_bp:
                 logger.warning(f"Keywords brief auto-cleansing skipped: {e_bp}")
@@ -1061,6 +1120,9 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
             # 2. Dispatch feed / alert event
             try:
                 if hasattr(app_container, "alert_dispatcher"):
+                    req_block = order_obj.get("request") if isinstance(order_obj.get("request"), dict) else {}
+                    feed_city = req_block.get("city") or order_obj.get("city") or "Nacional"
+                    feed_country = req_block.get("country") or order_obj.get("country") or "CO"
                     app_container.alert_dispatcher.send_feed_event(
                         "New Order Intake Submitted",
                         f"Order `{order_obj['order_id']}` received for *{client_name_val}* ({client_email_val}). Auditing official registries in background.",
@@ -1068,7 +1130,7 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
                             "order_id": order_obj["order_id"],
                             "client": client_name_val,
                             "campaign": campaign_val,
-                            "city": order_obj.get("city") or "Medellín",
+                            "city": f"{feed_city} ({feed_country})",
                             "requested_leads": limit,
                             "tier": f"Tier {target_tier}",
                             "estimated_cop": f"${total_price_cop_val:,.0f} COP",
@@ -1092,23 +1154,20 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
             total_price_cop,
         )
 
-        # Server-side Wompi integrity signature generation (safe: secret never exposed to client)
-        # Wompi gateway settlements are always processed strictly in COP
-        wompi_integrity_secret = os.environ.get("WOMPI_INTEGRITY_SECRET", "").strip()
-        integrity_signature = ""
+        # P0 Pre-Payment Gate: NEVER emit a Wompi integrity signature on intake_submitted.
+        # Signatures are only issued on GET /api/v1/orders/{order_id} once harvesting produces
+        # verified_yield > 0 and generated deliverables exist.
         wompi_amount_cents = round(amount_in_cents_cop)
-        if wompi_integrity_secret and wompi_amount_cents > 0:
-            raw_sig = f"{order['order_id']}{wompi_amount_cents}COP{wompi_integrity_secret}"
-            integrity_signature = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
-            if "payment" in order:
-                order["payment"]["integrity_signature"] = integrity_signature
-                order["payment"]["amount_in_cents_cop"] = wompi_amount_cents
-                order["payment"]["total_price_cop"] = total_price_cop
+        if "payment" in order and isinstance(order["payment"], dict):
+            order["payment"]["integrity_signature"] = ""
+            order["payment"]["amount_in_cents_cop"] = wompi_amount_cents
+            order["payment"]["total_price_cop"] = total_price_cop
 
         return {
             "status": "success",
             "order_id": order["order_id"],
             "order_status": "intake_submitted",
+            "payable": False,
             "stream_token": stream_token,
             "currency": currency,
             "payment_currency": currency,
@@ -1119,7 +1178,7 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
             "exchange_rate": fx_conversion.get("rate_used", 1.0),
             "sample_teaser": masked_samples,
             "sample_leads": masked_samples,
-            "integrity_signature": integrity_signature,
+            "integrity_signature": "",
             "estimated_processing_seconds": 60,
             "message": "Solicitud recibida. Auditando registros oficiales y validando buzones institucionales...",
             "order": order,
@@ -1131,6 +1190,39 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
         env = os.environ.get("ENVIRONMENT", "local").lower()
         detail = str(e) if env in ("local", "dev", "test") else "Internal processing error. Incident logged."
         raise HTTPException(status_code=500, detail=detail)
+
+def _is_order_payable(order: Dict[str, Any]) -> bool:
+    """
+    Country-agnostic payment readiness gate.
+    An order may ONLY generate a Wompi integrity signature and accept payment when:
+    1. Lifecycle status is 'awaiting_payment' or 'ready_for_review'
+    2. At least 1 verified lead exists (verified_yield / total_qualified > 0)
+    3. At least 1 generated deliverable artifact (CSV/XLSX/PDF path or URI) is recorded
+    """
+    if not isinstance(order, dict):
+        return False
+    status = str(order.get("status") or "").strip().lower()
+    if status not in ("awaiting_payment", "ready_for_review"):
+        return False
+    delivery = order.get("delivery") if isinstance(order.get("delivery"), dict) else {}
+    verified_yield = int(
+        order.get("verified_yield")
+        or delivery.get("verified_yield")
+        or order.get("total_qualified")
+        or delivery.get("total_qualified")
+        or 0
+    )
+    if verified_yield <= 0:
+        return False
+    return bool(
+        order.get("deliverables_ready")
+        or delivery.get("deliverables_ready")
+        or any(
+            bool(delivery.get(k))
+            for k in ("csv_path", "xlsx_path", "pdf_path", "csv_uri", "xlsx_uri", "pdf_uri")
+        )
+    )
+
 
 @app.get("/api/v1/orders/{order_id}")
 def get_prospecting_order(order_id: str):
@@ -1169,10 +1261,38 @@ def get_prospecting_order(order_id: str):
                 is_stuck = True
 
             if is_stuck:
-                has_sample = bool(order.get("sample_leads"))
-                target_status = "awaiting_payment" if has_sample else "failed"
-                logger.info(f"[SelfHealing] Auto-recovering stuck unpaid order `{order_id}` from '{order_status}' to '{target_status}'.")
-                sql_adapter.update_telemetry(order_id, {}, status=target_status)
+                deliv = order.get("delivery") if isinstance(order.get("delivery"), dict) else {}
+                verified_cnt = int(
+                    order.get("verified_yield")
+                    or deliv.get("verified_yield")
+                    or order.get("total_qualified")
+                    or deliv.get("total_qualified")
+                    or 0
+                )
+                has_deliverables = bool(
+                    order.get("deliverables_ready")
+                    or deliv.get("deliverables_ready")
+                    or any(
+                        bool(deliv.get(k))
+                        for k in ("csv_path", "xlsx_path", "pdf_path", "csv_uri", "xlsx_uri", "pdf_uri")
+                    )
+                )
+                # NEVER flip an unverified / 0-deliverable order into awaiting_payment!
+                if verified_cnt > 0 and has_deliverables:
+                    target_status = "awaiting_payment"
+                else:
+                    target_status = "pending_hitl_review"
+                logger.info(
+                    f"[SelfHealing] Auto-recovering stuck unpaid order `{order_id}` from '{order_status}' "
+                    f"to '{target_status}' (verified_yield={verified_cnt}, has_deliverables={has_deliverables})."
+                )
+                if target_status == "pending_hitl_review" and hasattr(sql_adapter, "mark_pending_hitl_review"):
+                    sql_adapter.mark_pending_hitl_review(
+                        order_id=order_id,
+                        reason="Tu solicitud está en verificación ampliada por nuestro equipo de analistas para garantizar precisión antes de emitir cualquier cobro.",
+                    )
+                else:
+                    sql_adapter.update_telemetry(order_id, {}, status=target_status)
                 order = sql_adapter.get_order(order_id) or order
 
     client_email = order.get("client", {}).get("email") or ""
@@ -1215,13 +1335,19 @@ def get_prospecting_order(order_id: str):
         except Exception as e_fx:
             logger.warning(f"Fallback TRM conversion for Wompi signature failed: {e_fx}")
 
-    if wompi_integrity_secret and wompi_amount_cents > 0:
+    is_payable = _is_order_payable(order)
+    order["payable"] = is_payable
+    if "payment" not in order or not isinstance(order["payment"], dict):
+        order["payment"] = {}
+
+    if is_payable and wompi_integrity_secret and wompi_amount_cents > 0:
         raw_sig = f"{order_id}{wompi_amount_cents}COP{wompi_integrity_secret}"
         sig = hashlib.sha256(raw_sig.encode("utf-8")).hexdigest()
-        if "payment" not in order or not isinstance(order["payment"], dict):
-            order["payment"] = {}
         order["payment"]["integrity_signature"] = sig
         order["integrity_signature"] = sig
+    else:
+        order["payment"]["integrity_signature"] = ""
+        order["integrity_signature"] = ""
     return order
 
 
@@ -1522,6 +1648,15 @@ def download_deliverable(order_id: str, file_type: str):
         raise HTTPException(status_code=404, detail="Order not found")
 
     order_status = (order.get("status") or "").lower()
+    if order_status in ("pending_hitl_review", "processing", "queued", "intake_submitted"):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Tu lote está actualmente en procesamiento o auditoría prioritaria. "
+                "Los archivos estarán disponibles una vez finalice la verificación."
+            ),
+        )
+
     payment_status = (order.get("payment", {}).get("status") or "").lower()
     is_paid = (order_status in ("paid", "completed", "fulfilled")) or (payment_status in ("approved", "paid"))
 
@@ -1588,32 +1723,8 @@ def download_deliverable(order_id: str, file_type: str):
     except Exception as gcs_err:
         logger.warning(f"GCS stream attempt failed for {blob_name}: {gcs_err}")
 
-    # 3. Self-Healing Deliverable Generation for Paid Orders
-    # If file is not yet cached on disk or in GCS, generate it on the fly so buyer never receives 404
-    try:
-        from src.entrypoints.workers.order_worker_daemon import OrderWorkerDaemon
-        daemon = OrderWorkerDaemon(order_repository=sql_adapter)
-        daemon.process_order(order)
-        refreshed = sql_adapter.get_order(order_id) or order
-        ref_deliv = refreshed.get("delivery", {})
-        healed_path = None
-        if ft == "csv":
-            healed_path = ref_deliv.get("csv_path")
-        elif ft in ("xlsx", "excel"):
-            healed_path = ref_deliv.get("xlsx_path")
-        elif ft in ("pdf",):
-            healed_path = ref_deliv.get("pdf_path")
-        elif ft in ("md", "dossier", "markdown"):
-            healed_path = ref_deliv.get("dossier_path")
-        elif ft in ("full_csv", "full-csv", "intelligence", "full"):
-            healed_path = ref_deliv.get("full_csv_path")
-
-        if healed_path and os.path.exists(healed_path) and os.path.isfile(healed_path):
-            return FileResponse(path=healed_path, media_type=media_type, filename=filename)
-    except Exception as heal_err:
-        logger.warning(f"Self-healing deliverable generation failed for {order_id}: {heal_err}")
-
-    # 4. Deliverable file is missing on a paid order -> Trigger critical Watchdog Alert
+    # 3. Deliverable file is missing on a paid order -> Never trigger inline synchronous harvesting
+    # inside an HTTP download request; alert operations immediately and return 404.
     if hasattr(app_container, "alert_dispatcher"):
         try:
             client_info = order.get("client", {})
@@ -1767,13 +1878,51 @@ def wompi_webhook(request: Request, event_data: dict, container: Container = Dep
                     )
                     logger.info(f"[WompiWebhook] Order `{reference}` marked paid in PostgreSQL.")
 
-                    # Post-Payment Fulfillment Trigger:
-                    # If full deliverables were not yet generated, trigger decoupled Cloud Run Job
+                    # Post-Payment Fulfillment Trigger & Honest Alerting:
                     fresh_order = sql_adapter.get_order(reference) or order
-                    delivery = fresh_order.get("delivery", {})
+                    delivery = fresh_order.get("delivery", {}) or {}
+                    verified_yield = int(
+                        fresh_order.get("verified_yield")
+                        or delivery.get("verified_yield")
+                        or fresh_order.get("total_qualified")
+                        or delivery.get("total_qualified")
+                        or 0
+                    )
+                    has_deliverables = bool(
+                        delivery.get("csv_path") or delivery.get("xlsx_path") or delivery.get("pdf_path")
+                    )
                     is_test_runner = "pytest" in sys.modules or os.environ.get("TESTING") == "1"
-                    if not delivery.get("csv_path") and not delivery.get("xlsx_path"):
-                        if not is_test_runner:
+                    client_info = order.get("client", {})
+
+                    if not has_deliverables or verified_yield <= 0:
+                        logger.error(
+                            f"[WompiWebhook] CRITICAL: Payment APPROVED for `{reference}` without deliverables "
+                            f"(verified_yield={verified_yield}, has_deliverables={has_deliverables})."
+                        )
+                        if hasattr(app_container, "alert_dispatcher"):
+                            try:
+                                app_container.alert_dispatcher.send_alert(
+                                    title="P0 — PAID ORDER WITHOUT DELIVERABLES (REFUND/FULFILL REQUIRED)",
+                                    message=(
+                                        f"Wompi APPROVED ${int(amount_in_cents) // 100:,.0f} COP for `{reference}` "
+                                        f"({client_info.get('name', 'Buyer')} / {client_info.get('email', 'N/A')}) "
+                                        f"with verified_yield={verified_yield} and missing deliverable files. "
+                                        f"Immediate manual fulfillment or 100% refund required."
+                                    ),
+                                    level="critical",
+                                    details={
+                                        "order_id": reference,
+                                        "client_email": client_info.get("email", "N/A"),
+                                        "transaction_id": str(tx_id),
+                                        "amount_cop": f"${int(amount_in_cents) // 100:,.0f} COP",
+                                        "verified_yield": verified_yield,
+                                        "error": "Payment confirmed before deliverables existed",
+                                    },
+                                )
+                            except Exception as crit_err:
+                                logger.warning(f"Could not dispatch P0 missing-deliverables alert: {crit_err}")
+
+                        if not is_test_runner and fresh_order.get("status") not in ("pending_hitl_review", "processing"):
                             try:
                                 from src.adapters.jobs.cloud_run_job_adapter import CloudRunJobAdapter
                                 job_adapter = CloudRunJobAdapter()
@@ -1788,24 +1937,24 @@ def wompi_webhook(request: Request, event_data: dict, container: Container = Dep
                         except Exception as del_e:
                             logger.warning(f"[WompiWebhook] Delivery dispatch error for `{reference}`: {del_e}")
 
-                    # Immediate Watchdog Milestone Notification
-                    try:
-                        if hasattr(app_container, "alert_dispatcher"):
-                            client_info = order.get("client", {})
-                            app_container.alert_dispatcher.send_feed_event(
-                                "Wompi Payment Confirmed!",
-                                f"Webhook verified! Order `{reference}` paid. Deliverables unlocked for *{client_info.get('name', 'Buyer')}* ({client_info.get('email', 'N/A')}).",
-                                details={
-                                    "order_id": reference,
-                                    "amount": f"${int(amount_in_cents) // 100:,.0f} COP",
-                                    "transaction_id": str(tx_id),
-                                    "provider": "Wompi Gateway",
-                                    "client": client_info.get("name", "Buyer"),
-                                    "email": client_info.get("email", "N/A"),
-                                },
-                            )
-                    except Exception as alert_e:
-                        logger.warning(f"Could not dispatch webhook payment feed event: {alert_e}")
+                        # Immediate Watchdog Milestone Notification (only when deliverables genuinely exist)
+                        try:
+                            if hasattr(app_container, "alert_dispatcher"):
+                                app_container.alert_dispatcher.send_feed_event(
+                                    "Wompi Payment Confirmed!",
+                                    f"Webhook verified! Order `{reference}` paid ({verified_yield} verified leads). Deliverables unlocked for *{client_info.get('name', 'Buyer')}* ({client_info.get('email', 'N/A')}).",
+                                    details={
+                                        "order_id": reference,
+                                        "amount": f"${int(amount_in_cents) // 100:,.0f} COP",
+                                        "transaction_id": str(tx_id),
+                                        "provider": "Wompi Gateway",
+                                        "client": client_info.get("name", "Buyer"),
+                                        "email": client_info.get("email", "N/A"),
+                                        "verified_yield": verified_yield,
+                                    },
+                                )
+                        except Exception as alert_e:
+                            logger.warning(f"Could not dispatch webhook payment feed event: {alert_e}")
             except Exception as e:
                 logger.error(f"[WompiWebhook] Error updating order in database: {e}")
 

@@ -295,8 +295,16 @@ def test_cross_currency_wompi_signature_always_in_cop(client, sql_adapter, monke
         limit=50,
         status="awaiting_payment",
         payment_amount_in_cents=140000,
+        verified_yield=5,
+        delivery_total_qualified=5,
     )
     oid = order["order_id"]
+    from src.adapters.db.models import OrderModel
+    with sql_adapter._get_session() as session:
+        row = session.get(OrderModel, oid)
+        assert row is not None
+        row.delivery_csv_path = "/tmp/test_cross_currency_prospects.csv"
+        session.commit()
 
     res = client.get(f"/api/v1/orders/{oid}")
     assert res.status_code == 200

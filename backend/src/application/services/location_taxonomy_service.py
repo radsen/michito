@@ -25,6 +25,71 @@ def normalize_geo_text(text: str) -> str:
     return no_accents.lower().strip()
 
 
+NATIONAL_SCOPE_PHRASES = (
+    "nacional",
+    "cobertura nacional",
+    "nivel nacional",
+    "todo el pais",
+    "cualquier parte",
+    "cualquier ciudad",
+    "cualquier provincia",
+    "cualquier region",
+    "toda la republica",
+    "todo el territorio",
+    "en todo el pais",
+    "en toda la republica",
+    "toda colombia",
+    "todo colombia",
+    "toda republica dominicana",
+    "todo republica dominicana",
+    "todo ecuador",
+    "toda ecuador",
+    "todo mexico",
+    "toda mexico",
+    "todo chile",
+    "todo peru",
+    "nationwide",
+    "countrywide",
+    "all country",
+    "anywhere in",
+)
+
+COUNTRY_LEVEL_CITY_NAMES = (
+    "nacional",
+    "all",
+    "colombia",
+    "republica dominicana",
+    "dominican republic",
+    "ecuador",
+    "mexico",
+    "chile",
+    "peru",
+)
+
+
+def is_national_scope_request(
+    city: Optional[str] = None,
+    text: Optional[str] = None,
+    geographic_scope: Optional[str] = None,
+) -> bool:
+    """
+    Country-agnostic detector for nationwide prospecting requests across all LATAM footprints.
+    Returns True if geographic_scope is already 'national', if city is a country-level label,
+    or if free-text brief/city mentions universal nationwide coverage phrases.
+    """
+    if (geographic_scope or "").strip().lower() == "national":
+        return True
+    norm_city = normalize_geo_text(city or "")
+    norm_text = normalize_geo_text(text or "")
+    if norm_city in COUNTRY_LEVEL_CITY_NAMES:
+        return True
+    if any(p in norm_city for p in NATIONAL_SCOPE_PHRASES):
+        return True
+    if any(p in norm_text for p in NATIONAL_SCOPE_PHRASES):
+        return True
+    return False
+
+
 @dataclass
 class LocationHierarchy:
     location_id: str

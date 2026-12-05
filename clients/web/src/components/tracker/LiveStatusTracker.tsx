@@ -804,8 +804,53 @@ export const LiveStatusTracker: React.FC<LiveStatusTrackerProps> = ({ onAdjustPa
         </div>
       )}
 
-      {/* Deliverables Unlocked State */}
-      {isPaid && (
+      {/* Deliverables Unlocked State (or Paid-Without-Deliverables Protection Banner) */}
+      {isPaid && (() => {
+        const paidVerifiedYield = Number(
+          (orderData as any)?.verified_yield ??
+            (orderData as any)?.delivery?.verified_yield ??
+            orderData?.total_qualified ??
+            (orderData as any)?.delivery?.total_qualified ??
+            0
+        );
+        const hasDeliverableArtifacts = Boolean(
+          (orderData as any)?.deliverables_ready ||
+            (orderData as any)?.delivery?.deliverables_ready ||
+            (orderData as any)?.delivery?.csv_path ||
+            (orderData as any)?.delivery?.xlsx_path ||
+            (orderData as any)?.delivery?.pdf_path ||
+            (orderData as any)?.delivery?.csv_uri ||
+            (orderData as any)?.delivery?.xlsx_uri ||
+            (orderData as any)?.delivery?.pdf_uri ||
+            csvDownloadUrl ||
+            xlsxDownloadUrl ||
+            pdfDownloadUrl
+        );
+        const isPaidPendingAudit = paidVerifiedYield <= 0 || !hasDeliverableArtifacts;
+
+        if (isPaidPendingAudit) {
+          return (
+            <div className="deliverables-unlocked-card" data-testid="paid-priority-audit-card">
+              <div className="unlocked-header">
+                <ShieldCheck className="w-6 h-6 text-amber-400" />
+                <div>
+                  <h4 className="text-lg font-bold text-white">
+                    {currentLanguage === "en_US"
+                      ? "Priority Specialist Audit • 100% Refund Protection"
+                      : "Auditoría Prioritaria en Curso • Garantía de Protección y Reembolso"}
+                  </h4>
+                  <p className="text-sm text-slate-300 mt-1">
+                    {currentLanguage === "en_US"
+                      ? "Your payment is protected. Our analysts are performing an expanded verification across official registries before releasing your files. If verified leads cannot be fulfilled, a full refund will be issued."
+                      : "Tu pago está completamente protegido. Nuestro equipo de analistas está realizando una auditoría prioritaria sobre registros oficiales antes de liberar tus archivos. Si no es posible completar cuentas verificadas para tu criterio, gestionaremos el reembolso total de inmediato."}
+                  </p>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        return (
         <div className="deliverables-unlocked-card">
           <div className="unlocked-header">
             <Sparkles className="w-6 h-6 text-emerald-400" />
@@ -930,15 +975,31 @@ export const LiveStatusTracker: React.FC<LiveStatusTrackerProps> = ({ onAdjustPa
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
-      {/* Prominent Payment Authorization Banner when awaiting payment */}
+      {/* Prominent Payment Authorization Banner ONLY when awaiting payment with verified_yield > 0 and server signature */}
       {isAwaitingPayment && (() => {
-        const verifiedYield =
-          (orderData as any)?.verified_yield ||
-          (orderData as any)?.delivery?.verified_yield ||
-          orderData?.total_qualified ||
-          totalLeadsTarget;
+        const verifiedYield = Number(
+          (orderData as any)?.verified_yield ??
+            (orderData as any)?.delivery?.verified_yield ??
+            orderData?.total_qualified ??
+            (orderData as any)?.delivery?.total_qualified ??
+            0
+        );
+        const hasServerSignature = Boolean(
+          (orderData as any)?.payment?.integrity_signature ||
+            (orderData as any)?.integrity_signature
+        );
+        const isOrderPayable =
+          verifiedYield > 0 &&
+          (orderData as any)?.payable !== false &&
+          hasServerSignature;
+
+        if (!isOrderPayable) {
+          return null;
+        }
+
         const requestedLimit =
           (orderData as any)?.request?.limit ||
           (orderData as any)?.limit ||
@@ -1042,12 +1103,29 @@ export const LiveStatusTracker: React.FC<LiveStatusTrackerProps> = ({ onAdjustPa
           {activeViewTab === "summary" && teaserLeads && teaserLeads.length > 0 && (
             <SampleTeaserTable
               leads={teaserLeads}
-              totalLeads={totalLeadsTarget}
+              totalLeads={Number(
+                (orderData as any)?.verified_yield ??
+                  (orderData as any)?.delivery?.verified_yield ??
+                  orderData?.total_qualified ??
+                  0
+              )}
               totalAmountCop={orderAmount}
               currency={orderCurrency}
               country={orderCountry}
               requestedLeads={(orderData as any)?.request?.limit || orderData?.limit}
               isPaid={isPaid}
+              canPay={Boolean(
+                isAwaitingPayment &&
+                  Number(
+                    (orderData as any)?.verified_yield ??
+                      (orderData as any)?.delivery?.verified_yield ??
+                      orderData?.total_qualified ??
+                      0
+                  ) > 0 &&
+                  (orderData as any)?.payable !== false &&
+                  ((orderData as any)?.payment?.integrity_signature ||
+                    (orderData as any)?.integrity_signature)
+              )}
               xlsxUrl={xlsxDownloadUrl || (orderData as any)?.xlsx_download_url}
               csvUrl={csvDownloadUrl || orderData?.csv_download_url}
               pdfUrl={pdfDownloadUrl || (orderData as any)?.pdf_download_url}

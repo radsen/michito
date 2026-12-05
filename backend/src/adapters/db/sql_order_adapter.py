@@ -351,8 +351,13 @@ class SqlOrderAdapter:
         with self._get_session() as session:
             order_obj = session.get(OrderModel, order_id)
             if order_obj:
-                # Self-healing safeguard: if fulfillment completed with full quota but status was in processing
-                if order_obj.status == "processing" and order_obj.completed_at is not None and (order_obj.delivery_total_qualified or 0) >= (order_obj.requested_limit or 1):
+                # Self-healing safeguard: if fulfillment completed with full quota AND real deliverables
+                if (
+                    order_obj.status == "processing"
+                    and order_obj.completed_at is not None
+                    and (order_obj.delivery_total_qualified or 0) >= (order_obj.requested_limit or 1)
+                    and (order_obj.delivery_csv_path or order_obj.delivery_xlsx_path or order_obj.delivery_pdf_path)
+                ):
                     order_obj.status = "awaiting_payment"
                     session.commit()
 
@@ -394,6 +399,12 @@ class SqlOrderAdapter:
                 d["dossier_download_url"] = f"/api/v1/orders/{order_id}/download/md" if is_paid else None
                 d["pdf_download_url"] = f"/api/v1/orders/{order_id}/download/pdf" if is_paid else None
                 d["playbook"] = delivery.get("playbook") if is_paid else []
+                has_deliverables_ready = bool(
+                    order_obj.delivery_csv_path or order_obj.delivery_xlsx_path or order_obj.delivery_pdf_path
+                )
+                d["deliverables_ready"] = has_deliverables_ready
+                if isinstance(d.get("delivery"), dict):
+                    d["delivery"]["deliverables_ready"] = has_deliverables_ready
                 if not is_paid and "delivery" in d:
                     d["delivery"]["csv_path"] = None
                     d["delivery"]["xlsx_path"] = None
@@ -423,7 +434,15 @@ class SqlOrderAdapter:
             return [str(t) for t in session.scalars(stmt).all() if t]
 
     def fetch_queued_orders(self, limit: int = 10) -> List[Dict[str, Any]]:
-        """Fetches orders currently waiting to be processed, with concurrency lock if supported."""
+        """Fetches orders currently waiting to be processed, strictly excluding in-flight, held, and terminal statuses."""
+        excluded_statuses = [
+            "processing",
+            "pending_hitl_review",
+            "failed",
+            "completed",
+            "fulfilled",
+            "courtesy_delivered",
+        ]
         with self._get_session() as session:
             stmt = (
                 select(OrderModel)
@@ -432,6 +451,7 @@ class SqlOrderAdapter:
                         OrderModel.status.in_(["queued", "intake_submitted"]),
                         and_(
                             or_(OrderModel.status == "paid", OrderModel.payment_status == "approved"),
+                            OrderModel.status.notin_(excluded_statuses),
                             or_(OrderModel.delivery_csv_path.is_(None), OrderModel.completed_at.is_(None)),
                         ),
                     )
@@ -490,9 +510,18 @@ class SqlOrderAdapter:
                 if curr_retries < max_retries:
                     ord_obj.retry_count = curr_retries + 1
                     ord_obj.last_retried_at = now
-                    # If unpaid, reset to awaiting_payment to prevent compute leakage on abandoned cart
-                    # If paid, re-queue for background worker fulfillment
-                    ord_obj.status = "queued" if is_paid else "awaiting_payment"
+                    has_verified_deliverables = (
+                        (ord_obj.verified_yield or ord_obj.delivery_total_qualified or 0) > 0
+                        and bool(ord_obj.delivery_csv_path or ord_obj.delivery_xlsx_path or ord_obj.delivery_pdf_path)
+                    )
+                    # If paid, re-queue for background worker fulfillment.
+                    # If unpaid, NEVER reset to awaiting_payment unless verified deliverables actually exist!
+                    if is_paid:
+                        ord_obj.status = "queued"
+                    elif has_verified_deliverables:
+                        ord_obj.status = "awaiting_payment"
+                    else:
+                        ord_obj.status = "pending_hitl_review"
                     ord_obj.error_message = (
                         f"Auto-recovered from stuck processing after {max_processing_minutes}m timeout. "
                         f"Retry attempt {ord_obj.retry_count}/{max_retries}."
@@ -545,20 +574,37 @@ class SqlOrderAdapter:
                 return {"status": "dead-lettered", "order": ord_obj.to_dict()}
 
     def mark_processing(self, order_id: str) -> bool:
-        """Transitions order from 'queued', 'intake_submitted', 'failed', 'awaiting_payment', 'ready_for_review', or 'paid' to 'processing' atomically."""
+        """
+        Atomically transitions an eligible order into 'processing' via conditional UPDATE.
+        Explicitly excludes 'processing' and 'pending_hitl_review' so concurrent workers
+        cannot acquire duplicate locks on the same order.
+        """
         now = datetime.now(timezone.utc)
+        eligible_statuses = (
+            "queued",
+            "intake_submitted",
+            "failed",
+            "awaiting_payment",
+            "ready_for_review",
+            "paid",
+        )
         with self._get_session() as session:
-            order_obj = session.get(OrderModel, order_id)
-            if not order_obj or order_obj.status not in ("queued", "intake_submitted", "failed", "awaiting_payment", "ready_for_review", "processing", "paid"):
-                return False
-
-            order_obj.status = "processing"
-            order_obj.error_message = None
-            if not order_obj.started_processing_at:
-                order_obj.started_processing_at = now
-            order_obj.updated_at = now
+            stmt = (
+                update(OrderModel)
+                .where(
+                    OrderModel.order_id == order_id,
+                    OrderModel.status.in_(eligible_statuses),
+                )
+                .values(
+                    status="processing",
+                    error_message=None,
+                    started_processing_at=func.coalesce(OrderModel.started_processing_at, now),
+                    updated_at=now,
+                )
+            )
+            res = session.execute(stmt)
             session.commit()
-            return True
+            return int(res.rowcount or 0) == 1
 
     def count_cached_fresh_leads(
         self,
@@ -2442,9 +2488,41 @@ class SqlOrderAdapter:
         rejected_count: int = 0,
         summary_payload: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        review_id = f"hitl_{order_id}_{uuid.uuid4().hex[:6]}"
+        """
+        Idempotently creates or updates the single 'open' HITL review ticket per order_id.
+        Returns dict with `already_open=True` when an open review already existed so callers
+        suppress duplicate Slack P1 alert storms.
+        """
         now = datetime.now(timezone.utc)
         with self._get_session() as session:
+            existing_stmt = (
+                select(HitlReviewItemModel)
+                .where(
+                    HitlReviewItemModel.order_id == order_id,
+                    HitlReviewItemModel.status == "open",
+                )
+                .order_by(HitlReviewItemModel.created_at.asc())
+                .limit(1)
+            )
+            existing = session.scalars(existing_stmt).first()
+            if existing is not None:
+                merged_triggers = list(dict.fromkeys(list(existing.triggers or []) + list(triggers or [])))
+                existing.triggers = merged_triggers
+                existing.delivered_count = delivered_count
+                existing.evaluated_count = max(int(existing.evaluated_count or 0), int(evaluated_count or 0))
+                existing.rejected_count = max(int(existing.rejected_count or 0), int(rejected_count or 0))
+                cur_summary = dict(existing.summary_payload or {})
+                if summary_payload:
+                    cur_summary.update(summary_payload)
+                cur_summary["duplicate_attempts"] = int(cur_summary.get("duplicate_attempts", 0)) + 1
+                cur_summary["last_seen_at"] = now.isoformat()
+                existing.summary_payload = cur_summary
+                session.commit()
+                result = existing.to_dict()
+                result["already_open"] = True
+                return result
+
+            review_id = f"hitl_{order_id}_{uuid.uuid4().hex[:6]}"
             item = HitlReviewItemModel(
                 review_id=review_id,
                 order_id=order_id,
@@ -2463,7 +2541,9 @@ class SqlOrderAdapter:
             )
             session.add(item)
             session.commit()
-            return item.to_dict()
+            result = item.to_dict()
+            result["already_open"] = False
+            return result
 
     def list_hitl_review_items(
         self,
