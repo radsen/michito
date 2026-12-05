@@ -133,7 +133,7 @@ class DgcpDrAdapter:
         try:
             expanded = [k.lower().strip() for k in (include_keywords or []) if k and len(k.strip()) >= 3]
             for code in (ciiu_codes or []):
-                c_clean = str(code).strip()
+                c_clean = code.strip()
                 mapped = self.DGCP_RUBROS_MAP.get(c_clean) or self.DGCP_RUBROS_MAP.get(c_clean[:2])
                 if mapped:
                     expanded.extend(m.lower() for m in mapped)

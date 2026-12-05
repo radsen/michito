@@ -604,7 +604,7 @@ class SqlOrderAdapter:
             )
             res = session.execute(stmt)
             session.commit()
-            return int(res.rowcount or 0) == 1
+            return int(getattr(res, "rowcount", 0) or 0) == 1
 
     def count_cached_fresh_leads(
         self,
@@ -2509,8 +2509,8 @@ class SqlOrderAdapter:
                 merged_triggers = list(dict.fromkeys(list(existing.triggers or []) + list(triggers or [])))
                 existing.triggers = merged_triggers
                 existing.delivered_count = delivered_count
-                existing.evaluated_count = max(int(existing.evaluated_count or 0), int(evaluated_count or 0))
-                existing.rejected_count = max(int(existing.rejected_count or 0), int(rejected_count or 0))
+                existing.evaluated_count = max(int(existing.evaluated_count or 0), evaluated_count)
+                existing.rejected_count = max(int(existing.rejected_count or 0), rejected_count)
                 cur_summary = dict(existing.summary_payload or {})
                 if summary_payload:
                     cur_summary.update(summary_payload)
