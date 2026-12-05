@@ -289,3 +289,47 @@ def test_country_agnostic_national_scope_and_honest_depth_probe(isolated_env):
     assert data["sample_size"] == 0
     assert data["national_sample_size"] == 0
     assert data["recommended_max"] == 100
+
+
+def test_job_runner_preserves_pending_hitl_and_does_not_steal_atomic_lock(isolated_env):
+    """
+    Verifies the exact ord_20261204_f595c7 job_runner regression:
+    1. job_runner must NOT pre-set status='processing' before daemon.process_order() acquires mark_processing().
+    2. When daemon holds a 0-yield order in 'pending_hitl_review', job_runner MUST keep it in
+       'pending_hitl_review' and NEVER overwrite status='awaiting_payment' or send a payment email.
+    """
+    _, adapter, _ = isolated_env
+    import src.entrypoints.workers.job_runner as jr
+
+    ord_obj = adapter.create_order(
+        client_name="Tinkko DR Test",
+        client_email="dr@tinkko.com",
+        client_phone="+573001234567",
+        campaign_id="lockers_dr_jr",
+        city="Nacional",
+        country="DO",
+        currency="DOP",
+        limit=50,
+        status="intake_submitted",
+        payment_amount_in_cents=140000,
+    )
+    oid = ord_obj["order_id"]
+
+    def fake_process_order(self, order):
+        # Must succeed acquiring the atomic CAS lock!
+        assert self.order_repository.mark_processing(order["order_id"]) is True
+        # Simulate 0 verified leads -> hold in pending_hitl_review
+        self.order_repository.mark_pending_hitl_review(order["order_id"], reason="0 verified leads")
+        return True
+
+    with patch.object(jr, "SqlOrderAdapter", return_value=adapter), \
+         patch("src.entrypoints.workers.order_worker_daemon.OrderWorkerDaemon.process_order", fake_process_order), \
+         patch("src.entrypoints.workers.job_runner.OmnichannelDeliveryAdapter") as mock_delivery:
+        ok = jr.run_batch_job(oid)
+        assert ok is True
+        mock_delivery.return_value.send_ready_for_review_notification.assert_not_called()
+
+    final_ord = adapter.get_order(oid)
+    assert final_ord is not None
+    assert final_ord["status"] == "pending_hitl_review"
+    assert final_ord["deliverables_ready"] is False

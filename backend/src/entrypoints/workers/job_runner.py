@@ -68,7 +68,7 @@ def run_batch_job(order_id: str) -> bool:
     logger.info(f"Order Status:    {order_status} | Payment: {payment_status}")
     logger.info(f"Requested Limit: {order.get('request', {}).get('limit', 10)} leads")
 
-    # Idempotency check: if order is already completed and files exist
+    # Idempotency check: skip already-completed, in-flight, or HITL-held orders
     delivery = order.get("delivery", {})
     if (
         order_status in ("paid", "completed", "fulfilled")
@@ -78,7 +78,12 @@ def run_batch_job(order_id: str) -> bool:
         logger.info(f"Order `{order_id}` is already fully fulfilled and delivered. Exiting successfully.")
         return True
 
-    # 1. Update initial telemetry phase
+    if order_status in ("processing", "pending_hitl_review"):
+        logger.info(f"Order `{order_id}` is already in `{order_status}`. Skipping duplicate job execution.")
+        return True
+
+    # 1. Update initial telemetry phase WITHOUT pre-setting status='processing' so
+    # OrderWorkerDaemon.process_order() acquires the atomic mark_processing() CAS lock cleanly.
     sql_adapter.update_telemetry(
         order_id,
         {
@@ -87,13 +92,19 @@ def run_batch_job(order_id: str) -> bool:
             "step_index": 1,
             "progress_percent": 25,
         },
-        status="processing",
     )
 
     # 2. Execute heavy harvesting, verification, and file packaging via Worker Daemon
     daemon = OrderWorkerDaemon(order_repository=sql_adapter)
     success = daemon.process_order(order)
     if not success:
+        # If another worker already held the lock or daemon explicitly held in pending_hitl_review,
+        # never overwrite pending_hitl_review or processing with 'failed'.
+        current = sql_adapter.get_order(order_id) or {}
+        cur_status = (current.get("status") or "").lower()
+        if cur_status in ("pending_hitl_review", "processing"):
+            logger.info(f"Order `{order_id}` remains in `{cur_status}`; skipping failed override.")
+            return True
         logger.error(f"Execution failed in OrderWorkerDaemon for order `{order_id}`.")
         sql_adapter.update_telemetry(
             order_id,
@@ -111,10 +122,37 @@ def run_batch_job(order_id: str) -> bool:
     fresh_order = sql_adapter.get_order(order_id) or order
     fresh_payment_status = (fresh_order.get("payment", {}).get("status") or "").upper()
     fresh_order_status = (fresh_order.get("status") or "").lower()
+    fresh_deliv = fresh_order.get("delivery") or {}
+    verified_yield = int(
+        fresh_order.get("verified_yield")
+        or fresh_deliv.get("verified_yield")
+        or fresh_order.get("total_qualified")
+        or fresh_deliv.get("total_qualified")
+        or 0
+    )
+    deliverables_ready = bool(
+        fresh_order.get("deliverables_ready")
+        or fresh_deliv.get("deliverables_ready")
+        or fresh_deliv.get("csv_path")
+        or fresh_deliv.get("xlsx_path")
+        or fresh_deliv.get("pdf_path")
+    )
+    is_pending_hitl = fresh_order_status == "pending_hitl_review"
     is_order_paid = (fresh_order_status == "paid") and (fresh_payment_status in ("APPROVED", "PAID"))
-    is_courtesy = (fresh_order_status == "courtesy_delivered")
+    is_courtesy = fresh_order_status == "courtesy_delivered"
 
-    if is_order_paid:
+    if is_pending_hitl or verified_yield <= 0 or not deliverables_ready:
+        logger.info(
+            f"[JobRunner] Holding order `{order_id}` in `pending_hitl_review` "
+            f"(status={fresh_order_status}, verified_yield={verified_yield}, deliverables_ready={deliverables_ready}). "
+            f"Will NOT transition to awaiting_payment or send payment quote."
+        )
+        if not is_pending_hitl and hasattr(sql_adapter, "mark_pending_hitl_review"):
+            sql_adapter.mark_pending_hitl_review(
+                order_id=order_id,
+                reason="Tu requerimiento está en verificación ampliada por nuestro equipo de analistas antes de emitir cualquier cobro.",
+            )
+    elif is_order_paid:
         # Paid order: Dispatch email with GCS deliverables attached
         sql_adapter.update_telemetry(
             order_id,
