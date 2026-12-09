@@ -419,6 +419,9 @@ class OrderWorkerDaemon:
                     "rejected_samples": (relevance_audit.get("rejected_samples") or [])[:10],
                     "borderline_candidates": (relevance_audit.get("borderline_candidates") or [])[:8],
                     "proposed_negative_terms": relevance_audit.get("proposed_negative_terms") or [],
+                    "auto_persisted_negative_terms": relevance_audit.get("auto_persisted_negative_terms") or [],
+                    "proposed_stop_words": relevance_audit.get("proposed_stop_words") or [],
+                    "preloaded_exclusion_rules_count": relevance_audit.get("preloaded_exclusion_rules_count", 0),
                 }
                 created_review_id = f"hitl_{order_id}"
                 hitl_already_open = False

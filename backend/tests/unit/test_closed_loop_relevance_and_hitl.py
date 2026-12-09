@@ -4,6 +4,7 @@ Non-Destructive Lakehouse Auto-Learning, Hot-Reloadable Runtime Settings,
 and Exception-Only HITL Escalations.
 """
 
+import json
 import pytest
 from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
@@ -432,3 +433,334 @@ def test_admin_settings_and_hitl_api_hot_reload(monkeypatch):
     hitl_resp = client.get("/api/v1/admin/hitl", headers={"X-Admin-Api-Key": "super_secret_admin_key"})
     assert hitl_resp.status_code == 200
     assert hitl_resp.json()["status"] == "success"
+
+
+# ---------------------------------------------------------------------------
+# 6. Cross-Order Auto-Learning, Dynamic Stop-Words & Gemini Thinking Budget
+# ---------------------------------------------------------------------------
+def test_cross_order_exclusion_rules_and_dynamic_stop_words(isolated_db):
+    from src.application.services.brief_parser_service import BriefParserService
+    from src.domain.taxonomy.isic_index import get_isic_index
+
+    idx = get_isic_index()
+    orig_stops = set(idx.dynamic_stop_words)
+    orig_sector_contra = {k: list(v) for k, v in idx.sector_contradictions.items()}
+
+    try:
+        # 1. Persist sector contradiction for a sector slug not pre-seeded in taxonomy_sectors
+        saved_contra = isolated_db.add_taxonomy_exclusion_rule(
+            term="petrolera",
+            rule_type="sector_contradiction",
+            target_sector_id="muebles_oficina_lockers",
+            country_code="DO",
+        )
+        assert saved_contra is not None
+        assert saved_contra["target_sector_id"] == "muebles_oficina_lockers"
+
+        # 2. Persist dynamic query_stop_word via HITL promotion path
+        saved_stop = isolated_db.add_taxonomy_exclusion_rule(
+            term="urgentemente",
+            rule_type="query_stop_word",
+            target_sector_id=None,
+            country_code="ALL",
+        )
+        assert saved_stop is not None
+
+        # 3. Verify DB readback AND immediate in-memory hot sync
+        db_contra = isolated_db.get_taxonomy_exclusion_rules(
+            rule_type="sector_contradiction",
+            target_sector_id="muebles_oficina_lockers",
+            country_code="DO",
+        )
+        assert "petrolera" in db_contra
+        assert "petrolera" in idx.get_sector_contradictions("muebles_oficina_lockers", "DO")
+        assert "petrolera" not in idx.get_sector_contradictions("software_ti", "DO")
+        assert "urgentemente" in idx.get_dynamic_stop_words()
+
+        # 4. BriefParserService purges DB-learned stop-word AND injects learned sector exclusions
+        parser = BriefParserService(gemini_api_key="", sql_adapter=isolated_db)
+        parsed = parser.parse_brief(
+            "Necesito urgentemente proveedores de lockers metalicos en Santo Domingo",
+            force_fallback=True,
+        )
+        assert "urgentemente" not in parsed["keywords_include"]
+        assert "petrolera" in parsed["reviewer_rubric"]["must_not_be"]
+    finally:
+        idx.dynamic_stop_words = orig_stops
+        idx.sector_contradictions.clear()
+        idx.sector_contradictions.update(orig_sector_contra)
+
+
+def test_hitl_approve_exclusions_promotes_both_negatives_and_stop_words(isolated_db):
+    from src.domain.taxonomy.isic_index import get_isic_index
+
+    idx = get_isic_index()
+    orig_stops = set(idx.dynamic_stop_words)
+    orig_sector_contra = {k: list(v) for k, v in idx.sector_contradictions.items()}
+
+    try:
+        hitl = isolated_db.create_hitl_review_item(
+            order_id="ord_stop_learn_001",
+            triggers=["high_contamination"],
+            country="CO",
+            city="Bogotá",
+            prompt="Necesito urgentisimo proveedores Logitech en Colombia",
+            sector_id="tecnologia_av",
+            requested_limit=20,
+            delivered_count=4,
+            evaluated_count=15,
+            rejected_count=11,
+            summary_payload={
+                "proposed_negative_terms": ["hidrocarburos", "petroleo"],
+                "proposed_stop_words": ["urgentisimo"],
+            },
+        )
+        resolved = isolated_db.resolve_hitl_review_item(
+            review_id=hitl["review_id"],
+            action="approve_exclusions",
+            resolved_by="radsen",
+        )
+        assert resolved is not None and resolved["status"] == "resolved"
+
+        contra = isolated_db.get_taxonomy_exclusion_rules(
+            rule_type="sector_contradiction",
+            target_sector_id="tecnologia_av",
+            country_code="CO",
+        )
+        stops = isolated_db.get_taxonomy_exclusion_rules(rule_type="query_stop_word")
+        assert "hidrocarburos" in contra
+        assert "petroleo" in contra
+        assert "urgentisimo" in stops
+    finally:
+        idx.dynamic_stop_words = orig_stops
+        idx.sector_contradictions.clear()
+        idx.sector_contradictions.update(orig_sector_contra)
+
+
+def test_gemini_25_flash_disables_thinking_budget_for_fast_json(monkeypatch):
+    from src.application.services.brief_parser_service import BriefParserService
+    from src.application.services.semantic_classification_service import SemanticClassificationService
+
+    captured_payloads = []
+
+    class _FakeResp:
+        status_code = 200
+
+        def __init__(self, body_dict):
+            self._body = body_dict
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "candidates": [{"content": {"parts": [{"text": json.dumps(self._body)}]}}],
+                "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 50, "totalTokenCount": 150},
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None):
+            captured_payloads.append((url, json))
+            if "BriefParser" in str(json) or "keywords_include" in str(json):
+                return _FakeResp({
+                    "directionality": "client_to_vendors",
+                    "business_understanding": "Proveedores Logitech",
+                    "sectors": ["tecnologia_ti"],
+                    "ciiu_codes": ["4651"],
+                    "roles": ["Gerente Comercial"],
+                    "locations": [{"country": "CO", "region": "Bogotá D.C.", "city": "Bogotá", "allocated_leads": 10}],
+                    "keywords_include": ["logitech", "videoconferencia"],
+                    "keywords_exclude": [],
+                    "reviewer_rubric": {"must_be": ["logitech"], "must_not_be": ["petroleo"]},
+                    "confidence_score": 0.95,
+                })
+            if "evaluations" in str(json):
+                return _FakeResp({
+                    "evaluations": [
+                        {
+                            "id": 0,
+                            "keep": False,
+                            "confidence": 15,
+                            "actual_ciiu": "0610",
+                            "actual_sector": "Hidrocarburos",
+                            "business_summary": "Empresa petrolera.",
+                            "reason": "Petrolera, no AV.",
+                        }
+                    ],
+                    "systemic_negative_terms": ["hidrocarburos"],
+                    "noisy_query_keywords": ["urgentisimo", "logitech"],
+                })
+            return _FakeResp({
+                "classifications": [{"id": 0, "ciiu_code": "4651", "title": "Equipos TIC", "confidence": 0.91}]
+            })
+
+    monkeypatch.setenv("ALLOW_LLM_IN_TESTS", "1")
+    monkeypatch.setattr("httpx.Client", _FakeClient)
+
+    # 1. BriefParserService
+    bp = BriefParserService(gemini_api_key="fake-key")
+    bp.parse_brief("Proveedores Logitech en Colombia")
+
+    # 2. SemanticClassificationService
+    sc = SemanticClassificationService(api_key="fake-key")
+    sc._call_gemini_batch_classification([{"id": 0, "name": "Tech SA", "declared_activity": "AV", "email": ""}], "CO")
+
+    # 3. RelevanceReviewerService + noisy_query_keywords safety guard (must NOT accept 'logitech' from must_be!)
+    rr = RelevanceReviewerService(api_key="fake-key")
+    res = rr.review_batch(
+        candidates=[{"nit": "9001", "company_name": "Petrolera SA", "website_url": "https://petrol.co"}],
+        query="Proveedores Logitech en Colombia",
+        target_ciiu_codes=["4651"],
+        keywords_include=["urgentisimo", "logitech"],
+        reviewer_rubric={"must_be": ["logitech", "videoconferencia"], "must_not_be": []},
+    )
+    assert res["systemic_negative_terms"] == ["hidrocarburos"]
+    assert res["noisy_query_keywords"] == ["urgentisimo"]  # 'logitech' safely blocked because it is in must_be!
+
+    assert len(captured_payloads) == 3
+    for url, payload in captured_payloads:
+        assert "gemini-2.5-flash" in url
+        assert payload["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_generate_prospects_preloads_and_auto_persists_cross_order_exclusions(isolated_db, tmp_path):
+    from src.domain.taxonomy.isic_index import get_isic_index
+
+    idx = get_isic_index()
+    orig_stops = set(idx.dynamic_stop_words)
+    orig_sector_contra = {k: list(v) for k, v in idx.sector_contradictions.items()}
+
+    try:
+        # Seed a previously learned exclusion for sector 'tecnologia_av' in CO
+        isolated_db.add_taxonomy_exclusion_rule(
+            term="oleoducto",
+            rule_type="sector_contradiction",
+            target_sector_id="tecnologia_av",
+            country_code="CO",
+        )
+
+        # Fake harvester returning 4 companies (3 Oil + 1 AV)
+        mock_co = MagicMock()
+        mock_co.fetch_candidates.side_effect = [
+            [
+                {"nit": "9001001", "company_name": "Oil Alpha SAS", "city": "Bogotá", "website_url": "https://oil1.co", "email": "a@oil1.co", "ciiu_code": "4651"},
+                {"nit": "9001002", "company_name": "Oil Beta SAS", "city": "Bogotá", "website_url": "https://oil2.co", "email": "a@oil2.co", "ciiu_code": "4651"},
+                {"nit": "9001003", "company_name": "Oil Gamma SAS", "city": "Bogotá", "website_url": "https://oil3.co", "email": "a@oil3.co", "ciiu_code": "4651"},
+                {"nit": "9001004", "company_name": "Logi AV Pro SAS", "city": "Bogotá", "website_url": "https://logiav.co", "email": "ventas@logiav.co", "ciiu_code": "4651"},
+            ],
+            [],
+        ]
+
+        captured_review_kwargs = {}
+
+        class _FakeReviewer:
+            def review_batch(self, **kwargs):
+                captured_review_kwargs.update(kwargs)
+                cands = kwargs["candidates"]
+                acc, rej, verdicts = [], [], []
+                for c in cands:
+                    is_av = "Logi" in c["company_name"]
+                    v = {
+                        "tax_id": c["nit"],
+                        "company_name": c["company_name"],
+                        "website_url": c.get("website_url", ""),
+                        "keep": is_av,
+                        "confidence": 95 if is_av else 10,
+                        "actual_ciiu": "4651" if is_av else "0610",
+                        "actual_sector": "Audiovisual" if is_av else "Hidrocarburos",
+                        "business_summary": "Equipos Logitech" if is_av else "Servicios petroleros",
+                        "reason": "Match" if is_av else "Petrolera",
+                    }
+                    c["_relevance_verdict"] = v
+                    verdicts.append(v)
+                    if is_av:
+                        acc.append(c)
+                    else:
+                        rej.append(c)
+                return {
+                    "accepted": acc,
+                    "rejected": rej,
+                    "borderline": [],
+                    "verdicts": verdicts,
+                    "systemic_negative_terms": ["hidrocarburos", "logitech"],  # 'logitech' collides with must_be and must NOT persist
+                    "noisy_query_keywords": ["cualquier"],
+                    "used_fallback": False,
+                    "stats": {"calls": 1, "prompt_tokens": 100, "candidates_tokens": 50, "cost_cop": 0.1},
+                }
+
+        mock_web = MagicMock()
+        mock_web.audit_and_extract.side_effect = lambda url, name: (
+            True,
+            url,
+            f"Portal Activo ({name})",
+            {"emails": [], "phones": [], "business_evidence": {}},
+        )
+        mock_web.audit.side_effect = lambda url, name: (True, url, f"Portal Activo ({name})")
+        mock_web.last_extracted_contacts = {}
+        mock_web.last_extracted_evidence = {}
+
+        mock_contracts = MagicMock()
+        mock_contracts.fetch_contracts_summary.return_value = {
+            "has_contracts": False,
+            "contracts_count": 0,
+            "total_value_cop": 0,
+            "total_value_display": "$0",
+            "top_contract_entity": "",
+            "intent_level": "MEDIUM",
+            "latest_contract_object": "",
+        }
+
+        uc = GenerateProspectsUseCase(
+            harvester_co=mock_co,
+            contracts_adapter=mock_contracts,
+            web_auditor=mock_web,
+            ledger=MagicMock(get_seen_nits=MagicMock(return_value=set()), is_seen=MagicMock(return_value=False)),
+            verify_mx_fn=lambda email: (True, "mx.example.co"),
+            order_repository=isolated_db,
+            relevance_reviewer=_FakeReviewer(),
+        )
+
+        res = uc.execute(
+            campaign="test_cross_order_av",
+            country="CO",
+            city="Bogotá",
+            limit=1,
+            tier=1,
+            target_sectors=["tecnologia_av"],
+            target_ciiu_codes=["4651"],
+            keywords_include=["logitech", "videoconferencia"],
+            reviewer_rubric={"must_be": ["logitech", "videoconferencia"], "must_not_be": []},
+            dry_run=True,
+        )
+
+        audit = res["relevance_audit"]
+        # Preloaded cross-order rule was passed into Round 1 review
+        assert audit["preloaded_exclusion_rules_count"] >= 1
+        assert "oleoducto" in captured_review_kwargs["keywords_exclude"]
+        assert "oleoducto" in captured_review_kwargs["reviewer_rubric"]["must_not_be"]
+
+        # High-contamination systemic term 'hidrocarburos' was auto-persisted; positive term 'logitech' was blocked
+        assert "hidrocarburos" in audit["auto_persisted_negative_terms"]
+        assert "logitech" not in audit["auto_persisted_negative_terms"]
+        assert "cualquier" in audit["proposed_stop_words"]
+
+        persisted = isolated_db.get_taxonomy_exclusion_rules(
+            rule_type="sector_contradiction",
+            target_sector_id="tecnologia_av",
+            country_code="CO",
+        )
+        assert "hidrocarburos" in persisted
+        assert "logitech" not in persisted
+    finally:
+        idx.dynamic_stop_words = orig_stops
+        idx.sector_contradictions.clear()
+        idx.sector_contradictions.update(orig_sector_contra)

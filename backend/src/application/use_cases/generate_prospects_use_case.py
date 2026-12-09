@@ -947,17 +947,19 @@ class GenerateProspectsUseCase:
         if not kw_include:
             extracted_kws = []
             from src.application.services.brief_parser_service import QUERY_STOP_WORDS
+            from src.domain.taxonomy.isic_index import GLOBAL_ISIC_INDEX
+            effective_stop_words = QUERY_STOP_WORDS | GLOBAL_ISIC_INDEX.get_dynamic_stop_words()
             # 1. Synthesize from offer_description and rfq_specifications
             source_desc = " ".join(filter(None, [offer_description, rfq_specifications]))
             if source_desc:
                 for w in re.findall(r"\b[a-záéíóúñ]{4,}\b", source_desc.lower()):
-                    if w not in QUERY_STOP_WORDS and w not in extracted_kws:
+                    if w not in effective_stop_words and w not in extracted_kws:
                         extracted_kws.append(w)
             # 2. Synthesize from effective_sectors
             if effective_sectors:
                 for sec in effective_sectors:
                     for w in re.findall(r"\b[a-záéíóúñ]{4,}\b", sec.lower()):
-                        if w not in QUERY_STOP_WORDS and w not in extracted_kws:
+                        if w not in effective_stop_words and w not in extracted_kws:
                             extracted_kws.append(w)
             # 3. Synthesize from effective_ciius in GLOBAL_ISIC_INDEX
             if effective_ciius:
@@ -1021,7 +1023,10 @@ class GenerateProspectsUseCase:
             "llm_cost_cop": 0.0,
             "used_fallback": False,
             "termination_reason": "PENDING",
+            "preloaded_exclusion_rules_count": 0,
             "proposed_negative_terms": [],
+            "auto_persisted_negative_terms": [],
+            "proposed_stop_words": [],
             "rejection_reasons_by_sector": {},
             "rejected_samples": [],
             "borderline_candidates": [],
@@ -1944,8 +1949,43 @@ class GenerateProspectsUseCase:
                 except Exception:
                     sql_lakehouse = None
 
+            # Cross-Order Learned Exclusion Pre-Load: inject previously learned sector
+            # contradictions (DB + in-memory taxonomy) before Round 1 begins.
+            primary_sector_id: Optional[str] = None
+            if effective_sectors:
+                cand_sec = effective_sectors[0].strip().lower()
+                if cand_sec and cand_sec not in ("general_commercial", "general"):
+                    primary_sector_id = cand_sec
+
+            preloaded_exclusions: List[str] = []
+            if primary_sector_id:
+                try:
+                    from src.domain.taxonomy.isic_index import GLOBAL_ISIC_INDEX
+                    preloaded_exclusions.extend(
+                        GLOBAL_ISIC_INDEX.get_sector_contradictions(primary_sector_id, c_code)
+                    )
+                except Exception:
+                    pass
+                if sql_lakehouse and hasattr(sql_lakehouse, "get_taxonomy_exclusion_rules"):
+                    try:
+                        db_excls = sql_lakehouse.get_taxonomy_exclusion_rules(
+                            rule_type="sector_contradiction",
+                            target_sector_id=primary_sector_id,
+                            country_code=c_code,
+                        )
+                        for term in db_excls:
+                            if term not in preloaded_exclusions:
+                                preloaded_exclusions.append(term)
+                    except Exception:
+                        pass
+
             rubric_must_be = (reviewer_rubric or {}).get("must_be") or list(kw_include or [])
             rubric_must_not_be = list((reviewer_rubric or {}).get("must_not_be") or [])
+            norm_must_be_set = {str(t).strip().lower() for t in rubric_must_be if t}
+            for pre_term in preloaded_exclusions:
+                if pre_term and pre_term not in norm_must_be_set and pre_term not in learned_negatives:
+                    learned_negatives.append(pre_term)
+                    relevance_audit["preloaded_exclusion_rules_count"] += 1
             for neg_k in learned_negatives:
                 if neg_k and neg_k not in rubric_must_not_be:
                     rubric_must_not_be.append(neg_k)
@@ -2116,12 +2156,42 @@ class GenerateProspectsUseCase:
                                     "reason": bv.get("reason", ""),
                                 })
 
-                        # Feed systemic negative terms into subsequent rounds
+                        # Feed systemic negative terms into subsequent rounds & cross-order learning
+                        high_contamination_batch = (
+                            not review_res.get("used_fallback")
+                            and len(rejected_batch) >= 3
+                            and (len(rejected_batch) / float(max(1, len(verdicts)))) >= 0.5
+                        )
                         for neg_term in (review_res.get("systemic_negative_terms") or []):
                             if neg_term not in learned_negatives:
                                 learned_negatives.append(neg_term)
+                            if neg_term not in rubric_must_not_be:
+                                rubric_must_not_be.append(neg_term)
                             if neg_term not in relevance_audit["proposed_negative_terms"]:
                                 relevance_audit["proposed_negative_terms"].append(neg_term)
+                            # Autonomous cross-order persistence when a specific sector shows clear
+                            # systemic contamination and the term does not collide with positive intent.
+                            if (
+                                high_contamination_batch
+                                and primary_sector_id
+                                and neg_term not in norm_must_be_set
+                                and not any(neg_term in mb for mb in norm_must_be_set)
+                                and sql_lakehouse
+                                and hasattr(sql_lakehouse, "add_taxonomy_exclusion_rule")
+                            ):
+                                saved_rule = sql_lakehouse.add_taxonomy_exclusion_rule(
+                                    term=neg_term,
+                                    rule_type="sector_contradiction",
+                                    target_sector_id=primary_sector_id,
+                                    country_code=c_code,
+                                )
+                                if saved_rule and neg_term not in relevance_audit["auto_persisted_negative_terms"]:
+                                    relevance_audit["auto_persisted_negative_terms"].append(neg_term)
+
+                        # Surface noisy filler query keywords to HITL for human-approved global stop-word promotion
+                        for noisy_kw in (review_res.get("noisy_query_keywords") or []):
+                            if noisy_kw not in relevance_audit["proposed_stop_words"]:
+                                relevance_audit["proposed_stop_words"].append(noisy_kw)
 
                         # Accept only verified leads up to remaining shortfall
                         newly_accepted = 0

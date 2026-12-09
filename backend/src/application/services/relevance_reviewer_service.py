@@ -105,6 +105,7 @@ class RelevanceReviewerService:
                 "borderline": [],
                 "verdicts": [],
                 "systemic_negative_terms": [],
+                "noisy_query_keywords": [],
                 "used_fallback": False,
                 "stats": {"calls": 0, "prompt_tokens": 0, "candidates_tokens": 0, "cost_cop": 0.0},
             }
@@ -117,6 +118,7 @@ class RelevanceReviewerService:
         borderline: List[Dict[str, Any]] = []
         all_verdicts: List[Dict[str, Any]] = []
         systemic_negatives: List[str] = []
+        noisy_keywords: List[str] = []
         used_fallback = False
 
         total_prompt_tokens = 0
@@ -126,20 +128,28 @@ class RelevanceReviewerService:
         rubric = reviewer_rubric or {}
         must_be = rubric.get("must_be") or list(keywords_include or [])
         must_not_be = rubric.get("must_not_be") or list(keywords_exclude or [])
+        norm_must_be_tokens = {
+            tok
+            for phrase in must_be
+            for tok in _norm(str(phrase)).split()
+            if len(tok) >= 3
+        }
 
         for i in range(0, len(candidates), batch_size):
             chunk = candidates[i : i + batch_size]
             llm_verdicts_map: Optional[Dict[int, Dict[str, Any]]] = None
             batch_negatives: List[str] = []
+            batch_noisy_kws: List[str] = []
 
             if allow_live_llm and (calls_used_so_far + calls_count) < max_llm_calls:
-                llm_verdicts_map, batch_negatives, usage, calls_made = self._call_gemini_review(
+                llm_verdicts_map, batch_negatives, batch_noisy_kws, usage, calls_made = self._call_gemini_review(
                     chunk=chunk,
                     query=query,
                     directionality=directionality,
                     target_ciiu_codes=target_ciiu_codes or [],
                     must_be=must_be,
                     must_not_be=must_not_be,
+                    keywords_include=keywords_include or [],
                     min_confidence=min_confidence,
                     require_evidence=require_evidence,
                 )
@@ -163,6 +173,18 @@ class RelevanceReviewerService:
                 clean_t = _norm(term)
                 if clean_t and len(clean_t) >= 3 and clean_t not in systemic_negatives:
                     systemic_negatives.append(clean_t)
+
+            for kw_noise in batch_noisy_kws:
+                clean_kw = _norm(kw_noise)
+                # Only single-word filler/meta terms that are NOT substantive must_be tokens
+                if (
+                    clean_kw
+                    and " " not in clean_kw
+                    and len(clean_kw) >= 3
+                    and clean_kw not in norm_must_be_tokens
+                    and clean_kw not in noisy_keywords
+                ):
+                    noisy_keywords.append(clean_kw)
 
             for idx, cand in enumerate(chunk):
                 ev = llm_verdicts_map.get(idx) or {
@@ -212,6 +234,7 @@ class RelevanceReviewerService:
             "borderline": borderline,
             "verdicts": all_verdicts,
             "systemic_negative_terms": systemic_negatives[:10],
+            "noisy_query_keywords": noisy_keywords[:6],
             "used_fallback": used_fallback,
             "stats": {
                 "calls": calls_count,
@@ -257,7 +280,8 @@ class RelevanceReviewerService:
         must_not_be: List[str],
         min_confidence: int,
         require_evidence: bool,
-    ) -> Tuple[Optional[Dict[int, Dict[str, Any]]], List[str], Dict[str, int], int]:
+        keywords_include: Optional[List[str]] = None,
+    ) -> Tuple[Optional[Dict[int, Dict[str, Any]]], List[str], List[str], Dict[str, int], int]:
         cand_payload = [self._build_candidate_evidence(idx, c) for idx, c in enumerate(chunk)]
 
         evidence_rule = (
@@ -276,6 +300,7 @@ class RelevanceReviewerService:
             "('client_to_vendors' means the buyer wants SUPPLIERS/VENDORS who SELL the requested product/service; "
             "'vendor_to_clients' means the buyer wants TARGET CLIENT COMPANIES that BUY their offering).\n"
             f"TARGET CIIU CODES: {', '.join(target_ciiu_codes[:8]) or 'N/A'}\n"
+            f"SEARCH KEYWORDS USED: {', '.join((keywords_include or [])[:8]) or 'N/A'}\n"
             f"MUST OFFER / BE: {', '.join(must_be[:8]) or 'Directly relevant to buyer query'}\n"
             f"MUST NOT BE (DISQUALIFIERS): {', '.join(must_not_be[:10]) or 'Unrelated sectors'}\n"
             f"MINIMUM CONFIDENCE TO KEEP: {min_confidence}/100\n"
@@ -287,13 +312,17 @@ class RelevanceReviewerService:
             "3. Score relevance 0-100. Set keep=true ONLY if score >= minimum confidence and the company truly fits.\n"
             "4. Write a concise, factual Spanish 'reason' explaining WHY it passed or failed.\n"
             "5. If multiple candidates failed due to a systemic wrong-sector pattern (e.g. IT hardware contracts "
-            "matching a furniture query), list 1-4 concise Spanish exclusion keywords in 'systemic_negative_terms'.\n\n"
+            "matching a furniture query), list 1-4 concise Spanish exclusion keywords in 'systemic_negative_terms'.\n"
+            "6. If any single-word filler/generic term inside SEARCH KEYWORDS USED (e.g. 'deseo', 'productos', "
+            "'autorizados', 'pueden') hurt search recall by pulling unrelated sectors, list 1-3 of those generic "
+            "filler words in 'noisy_query_keywords' (NEVER list real product/industry nouns).\n\n"
             "Output STRICTLY valid JSON:\n"
             '{"evaluations": [{"id": int, "keep": bool, "confidence": int, "actual_ciiu": "4-digit", '
-            '"actual_sector": str, "business_summary": str, "reason": str}], "systemic_negative_terms": [str]}'
+            '"actual_sector": str, "business_summary": str, "reason": str}], '
+            '"systemic_negative_terms": [str], "noisy_query_keywords": [str]}'
         )
 
-        body = {
+        base_body = {
             "contents": [{"parts": [{"text": json.dumps({"candidates": cand_payload}, ensure_ascii=False)}]}],
             "systemInstruction": {"parts": [{"text": system_instruction}]},
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
@@ -302,6 +331,11 @@ class RelevanceReviewerService:
         calls_made = 0
         for model_name in self.MODELS_LADDER:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
+            body = dict(base_body)
+            gen_cfg = dict(base_body["generationConfig"])
+            if model_name == "gemini-2.5-flash":
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            body["generationConfig"] = gen_cfg
             try:
                 calls_made += 1
                 with httpx.Client(timeout=self.timeout) as client:
@@ -316,9 +350,13 @@ class RelevanceReviewerService:
                         neg_terms = parsed.get("systemic_negative_terms", [])
                         if not isinstance(neg_terms, list):
                             neg_terms = []
+                        noisy_kws = parsed.get("noisy_query_keywords", [])
+                        if not isinstance(noisy_kws, list):
+                            noisy_kws = []
                         return (
                             verdict_map,
                             [str(t) for t in neg_terms if t],
+                            [str(k) for k in noisy_kws if k],
                             {
                                 "prompt_tokens": int(usage.get("promptTokenCount", 0)),
                                 "candidates_tokens": int(usage.get("candidatesTokenCount", 0)),
@@ -330,7 +368,7 @@ class RelevanceReviewerService:
                 logger.warning(f"[RelevanceReviewer] Model {model_name} failed: {safe_err}")
                 continue
 
-        return None, [], {"prompt_tokens": 0, "candidates_tokens": 0}, calls_made
+        return None, [], [], {"prompt_tokens": 0, "candidates_tokens": 0}, calls_made
 
     def _deterministic_fallback_review(
         self,

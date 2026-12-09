@@ -69,6 +69,8 @@ class IsicIndex:
         self.doc_lengths: Dict[str, int] = {}
         self.patterns: List[Tuple[str, str, str]] = []  # (regex, code, country_code)
         self.exclusion_rules: Dict[str, List[str]] = defaultdict(list)
+        self.sector_contradictions: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+        self.dynamic_stop_words: Set[str] = set()
         self.last_loaded_at: Optional[float] = None
         self._init_seed_patterns()
         self._init_seed_exclusions()
@@ -296,6 +298,55 @@ class IsicIndex:
                 results.extend(terms)
         return list(dict.fromkeys(results))
 
+    def get_dynamic_stop_words(self) -> Set[str]:
+        """Returns agent/HITL-learned query stop-words loaded from taxonomy_exclusion_rules."""
+        return set(self.dynamic_stop_words)
+
+    def get_sector_contradictions(
+        self,
+        sector_id: Optional[str] = None,
+        country_code: str = "ALL",
+    ) -> List[str]:
+        """
+        Returns learned `sector_contradiction` negative terms scoped strictly to
+        (sector_id, country_code) and (sector_id, 'ALL') so exclusions never bleed
+        across unrelated industries.
+        """
+        if not sector_id:
+            return []
+        sec = sector_id.strip().lower()
+        c_code = (country_code or "ALL").strip().upper()
+        terms: List[str] = []
+        for key in ((sec, c_code), (sec, "ALL")):
+            terms.extend(self.sector_contradictions.get(key, []))
+        # Also honor legacy sector:<sector_id> seed/DB bucket
+        terms.extend(self.exclusion_rules.get(f"sector:{sec}", []))
+        return list(dict.fromkeys(terms))
+
+    def register_exclusion_rule_in_memory(
+        self,
+        term: str,
+        rule_type: str = "sector_contradiction",
+        target_sector_id: Optional[str] = None,
+        country_code: str = "ALL",
+    ) -> None:
+        """Immediately reflects a newly persisted exclusion rule in memory without restart."""
+        clean_term = (term or "").strip().lower()
+        if not clean_term or len(clean_term) < 3:
+            return
+        if clean_term not in self.exclusion_rules[rule_type]:
+            self.exclusion_rules[rule_type].append(clean_term)
+        if rule_type == "query_stop_word":
+            self.dynamic_stop_words.add(clean_term)
+        if target_sector_id:
+            sec = target_sector_id.strip().lower()
+            c_code = (country_code or "ALL").strip().upper()
+            if clean_term not in self.exclusion_rules[f"sector:{sec}"]:
+                self.exclusion_rules[f"sector:{sec}"].append(clean_term)
+            if rule_type == "sector_contradiction":
+                if clean_term not in self.sector_contradictions[(sec, c_code)]:
+                    self.sector_contradictions[(sec, c_code)].append(clean_term)
+
     def load_from_db(self, db_url_or_engine: Optional[Any] = None) -> int:
         """
         Hot-reloads the taxonomy catalog and agent-learned patterns directly from PostgreSQL.
@@ -387,11 +438,24 @@ class IsicIndex:
                 ).all()
                 if db_exclusions:
                     new_excl: Dict[str, List[str]] = defaultdict(list)
+                    new_sector_contra: Dict[Tuple[str, str], List[str]] = defaultdict(list)
+                    new_stop_words: Set[str] = set()
                     for rule in db_exclusions:
-                        new_excl[rule.rule_type].append(rule.term.lower())
+                        r_term = (rule.term or "").strip().lower()
+                        if not r_term:
+                            continue
+                        new_excl[rule.rule_type].append(r_term)
+                        if rule.rule_type == "query_stop_word":
+                            new_stop_words.add(r_term)
                         if rule.target_sector_id:
-                            new_excl[f"sector:{rule.target_sector_id}"].append(rule.term.lower())
+                            sec_l = rule.target_sector_id.strip().lower()
+                            c_up = (rule.country_code or "ALL").strip().upper()
+                            new_excl[f"sector:{sec_l}"].append(r_term)
+                            if rule.rule_type == "sector_contradiction":
+                                new_sector_contra[(sec_l, c_up)].append(r_term)
                     self.exclusion_rules = new_excl
+                    self.sector_contradictions = new_sector_contra
+                    self.dynamic_stop_words = new_stop_words
             except Exception:
                 pass
 

@@ -368,6 +368,7 @@ class WebhookAlertAdapter:
             for b in borderline[:5]
         ]
         proposed_negs = payload_data.get("proposed_negative_terms") or []
+        proposed_stops = payload_data.get("proposed_stop_words") or []
 
         logger.warning(
             f"[HITLReview] [{raw_env}] Review `{review_id}` for Order `{order_id}` | "
@@ -391,6 +392,8 @@ class WebhookAlertAdapter:
             card_text += "*Borderline Candidates (Spot-Check)*:\n" + "\n".join(borderline_lines) + "\n"
         if proposed_negs:
             card_text += f"*Proposed Negative Exclusions*: `{', '.join(proposed_negs[:8])}`\n"
+        if proposed_stops:
+            card_text += f"*Proposed Query Stop-Words*: `{', '.join(proposed_stops[:6])}`\n"
         card_text += f"*Resolve API*: `POST /api/v1/admin/hitl/{review_id}/resolve`"
 
         try:

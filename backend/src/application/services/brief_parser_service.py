@@ -10,7 +10,7 @@ import os
 import re
 import json
 import logging
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Set, Tuple
 
 import httpx
 
@@ -252,6 +252,47 @@ class BriefParserService:
         self.sql_adapter = sql_adapter
         self.isic_index = get_isic_index()
 
+    def get_effective_stop_words(self) -> Set[str]:
+        """
+        Returns the union of baseline static Spanish stop-words and any dynamic
+        `query_stop_word` rules learned via HITL / taxonomy_exclusion_rules.
+        """
+        stop_words: Set[str] = set(QUERY_STOP_WORDS)
+        if hasattr(self.isic_index, "get_dynamic_stop_words"):
+            stop_words.update(self.isic_index.get_dynamic_stop_words())
+        if self.sql_adapter and hasattr(self.sql_adapter, "get_taxonomy_exclusion_rules"):
+            try:
+                db_stops = self.sql_adapter.get_taxonomy_exclusion_rules(rule_type="query_stop_word")
+                stop_words.update(db_stops)
+            except Exception:
+                pass
+        return stop_words
+
+    def _get_learned_sector_exclusions(self, sectors: List[str], country: str) -> List[str]:
+        """
+        Loads cross-order `sector_contradiction` exclusions for the detected sector(s)
+        and country so the reviewer rubric automatically benefits from past runs.
+        """
+        learned: List[str] = []
+        primary_sector = sectors[0] if sectors else None
+        if not primary_sector:
+            return learned
+        if hasattr(self.isic_index, "get_sector_contradictions"):
+            learned.extend(self.isic_index.get_sector_contradictions(primary_sector, country))
+        if self.sql_adapter and hasattr(self.sql_adapter, "get_taxonomy_exclusion_rules"):
+            try:
+                db_contra = self.sql_adapter.get_taxonomy_exclusion_rules(
+                    rule_type="sector_contradiction",
+                    target_sector_id=primary_sector,
+                    country_code=country,
+                )
+                for term in db_contra:
+                    if term not in learned:
+                        learned.append(term)
+            except Exception:
+                pass
+        return learned
+
     def parse_brief(
         self,
         prompt: str,
@@ -306,6 +347,22 @@ class BriefParserService:
         else:
             parsed["country"] = "CO"
             parsed["city"] = "Bogotá"
+
+        # Inject cross-order learned sector contradictions into reviewer_rubric.must_not_be
+        learned_exclusions = self._get_learned_sector_exclusions(
+            parsed.get("sectors") or [],
+            parsed["country"],
+        )
+        if learned_exclusions:
+            rubric = parsed.get("reviewer_rubric")
+            if not isinstance(rubric, dict):
+                rubric = {"must_be": list(parsed.get("keywords_include") or []), "must_not_be": []}
+            must_not = list(rubric.get("must_not_be") or [])
+            for term in learned_exclusions:
+                if term not in must_not:
+                    must_not.append(term)
+            rubric["must_not_be"] = must_not
+            parsed["reviewer_rubric"] = rubric
 
         if "is_homonym" not in parsed:
             parsed["is_homonym"] = False
@@ -495,8 +552,9 @@ class BriefParserService:
             )
 
         # 5. Local BM25 CIIU Resolution
-        # Purge prompt meta-words so terms like "cargos directivos" don't trigger freight cargo
-        clean_tokens = [w for w in re.findall(r"\b[a-záéíóúñ]{3,}\b", lower) if w not in QUERY_STOP_WORDS]
+        # Purge prompt meta-words (static + DB-learned) so terms like "cargos directivos" don't trigger freight cargo
+        effective_stops = self.get_effective_stop_words()
+        clean_tokens = [w for w in re.findall(r"\b[a-záéíóúñ]{3,}\b", lower) if w not in effective_stops]
         search_query = " ".join(clean_tokens) if clean_tokens else prompt
         matches = self.isic_index.search(search_query, limit=4)
         ciiu_codes = [m[0].code for m in matches]
@@ -599,13 +657,14 @@ class BriefParserService:
         if domain_ciius and not ("lockers mobiliario" in compound_kws):
             ciiu_codes = domain_ciius + [c for c in ciiu_codes if c not in domain_ciius]
 
-        # Remove prompt meta-words and Spanish stopwords
-        raw_words = [w for w in re.findall(r"\b[a-záéíóúñ]{4,}\b", lower) if w not in QUERY_STOP_WORDS]
+        # Remove prompt meta-words and static + DB-learned Spanish stopwords
+        effective_stops = self.get_effective_stop_words()
+        raw_words = [w for w in re.findall(r"\b[a-záéíóúñ]{4,}\b", lower) if w not in effective_stops]
         # Normalize plurals (e.g. coworkings -> coworking)
         words = list(compound_kws)
         for w in raw_words:
             norm_w = w[:-1] if w.endswith("s") and len(w) > 5 and not w.endswith("ss") else w
-            if norm_w not in QUERY_STOP_WORDS and norm_w not in words:
+            if norm_w not in effective_stops and norm_w not in words:
                 words.append(norm_w)
         keywords_include = words[:6]
 
@@ -723,7 +782,7 @@ class BriefParserService:
             "4. SPATIAL & REGIONAL DISAMBIGUATION: If the user mentions 'republica', 'en toda republica', 'RD', 'Piantini', 'Naco', 'Santo Domingo', resolve country to 'DO' (Dominican Republic). If the user mentions street addresses or coordinates, reverse-geocode to the corresponding municipality/country. If location is genuinely ambiguous or omitted, set 'geographic_ambiguity': true and list suggested_jurisdictions."
         )
 
-        body = {
+        base_body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "systemInstruction": {"parts": [{"text": system_instruction}]},
             "generationConfig": {
@@ -739,8 +798,13 @@ class BriefParserService:
 
         for model_name in models_to_try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
+            body = dict(base_body)
+            gen_cfg = dict(base_body["generationConfig"])
+            if model_name == "gemini-2.5-flash":
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            body["generationConfig"] = gen_cfg
             try:
-                with httpx.Client(timeout=6.0) as client:
+                with httpx.Client(timeout=10.0) as client:
                     resp = client.post(url, json=body)
                     resp.raise_for_status()
                     data = resp.json()
@@ -759,12 +823,13 @@ class BriefParserService:
         if "directionality" not in result or result["directionality"] not in ("vendor_to_clients", "client_to_vendors"):
             result["directionality"] = "vendor_to_clients"
 
-        # Sanitize keywords_include: purge any accidental commercial stopwords and lone polysemic unigrams
+        # Sanitize keywords_include: purge any accidental commercial stopwords (static + DB-learned) and lone polysemic unigrams
+        effective_stops = self.get_effective_stop_words()
         if "keywords_include" in result and isinstance(result["keywords_include"], list):
             sanitized_kws = []
             for kw in result["keywords_include"]:
                 clean_k = str(kw).strip().lower()
-                if " " not in clean_k and clean_k in QUERY_STOP_WORDS:
+                if " " not in clean_k and clean_k in effective_stops:
                     continue
                 if clean_k and len(clean_k) >= 3 and clean_k not in sanitized_kws:
                     sanitized_kws.append(clean_k)

@@ -2413,33 +2413,94 @@ class SqlOrderAdapter:
         if not clean_term or len(clean_term) < 3:
             return None
         c_code = (country_code or "ALL").strip().upper()
-        sec_key = target_sector_id or "all"
+        sec_key = (target_sector_id or "all").strip().lower()[:64]
         raw_rule_key = f"{sec_key}:{c_code}:{rule_type}:{clean_term}"
         rule_id = f"excl_{hashlib.md5(raw_rule_key.encode()).hexdigest()[:16]}"
         try:
             with self._get_session() as session:
-                sec_id = target_sector_id
+                sec_id = target_sector_id.strip().lower()[:64] if target_sector_id else None
                 if sec_id and not session.get(TaxonomySectorModel, sec_id):
-                    sec_id = None
+                    session.add(
+                        TaxonomySectorModel(
+                            sector_id=sec_id,
+                            sector_name=sec_id.replace("_", " ").title()[:128],
+                            country_code=c_code,
+                            ciiu_codes=[],
+                            keywords_include=[],
+                            keywords_exclude_defaults=[],
+                            is_active=True,
+                            usage_count=1,
+                        )
+                    )
+                    session.flush()
                 existing = session.get(TaxonomyExclusionRuleModel, rule_id)
                 if existing:
                     existing.is_active = True
                     session.commit()
-                    return existing.to_dict()
-                rule = TaxonomyExclusionRuleModel(
-                    rule_id=rule_id,
+                    result_dict = existing.to_dict()
+                else:
+                    rule = TaxonomyExclusionRuleModel(
+                        rule_id=rule_id,
+                        target_sector_id=sec_id,
+                        country_code=c_code,
+                        rule_type=rule_type,
+                        term=clean_term,
+                        is_active=True,
+                    )
+                    session.add(rule)
+                    session.commit()
+                    result_dict = rule.to_dict()
+            try:
+                from src.domain.taxonomy.isic_index import get_isic_index
+                get_isic_index().register_exclusion_rule_in_memory(
+                    term=clean_term,
+                    rule_type=rule_type,
                     target_sector_id=sec_id,
                     country_code=c_code,
-                    rule_type=rule_type,
-                    term=clean_term,
-                    is_active=True,
                 )
-                session.add(rule)
-                session.commit()
-                return rule.to_dict()
+            except Exception:
+                pass
+            return result_dict
         except Exception as e:
             logger.debug(f"[SqlOrderAdapter] add_taxonomy_exclusion_rule skipped: {e}")
             return None
+
+    def get_taxonomy_exclusion_rules(
+        self,
+        rule_type: Optional[str] = None,
+        target_sector_id: Optional[str] = None,
+        country_code: Optional[str] = None,
+    ) -> List[str]:
+        """
+        Reads active cross-order exclusion rules (`sector_contradiction`, `query_stop_word`, etc.)
+        directly from PostgreSQL so new orders immediately inherit agent- and HITL-learned filters.
+        """
+        try:
+            with self._get_session() as session:
+                stmt = select(TaxonomyExclusionRuleModel.term).where(
+                    TaxonomyExclusionRuleModel.is_active == True
+                )
+                if rule_type:
+                    stmt = stmt.where(TaxonomyExclusionRuleModel.rule_type == rule_type)
+                if target_sector_id:
+                    stmt = stmt.where(
+                        TaxonomyExclusionRuleModel.target_sector_id == target_sector_id
+                    )
+                if country_code:
+                    c_up = country_code.strip().upper()
+                    stmt = stmt.where(
+                        TaxonomyExclusionRuleModel.country_code.in_([c_up, "ALL"])
+                    )
+                rows = session.scalars(stmt).all()
+                cleaned: List[str] = []
+                for term in rows:
+                    t = (term or "").strip().lower()
+                    if t and t not in cleaned:
+                        cleaned.append(t)
+                return cleaned
+        except Exception as e:
+            logger.debug(f"[SqlOrderAdapter] get_taxonomy_exclusion_rules skipped: {e}")
+            return []
 
     # ==========================================================================
     # HUMAN-IN-THE-LOOP (HITL) REVIEW QUEUE & GRACEFUL HOLD
@@ -2566,6 +2627,7 @@ class SqlOrderAdapter:
         notes: str = "",
         resolved_by: str = "admin",
         approved_exclusions: Optional[List[str]] = None,
+        approved_stop_words: Optional[List[str]] = None,
         company_override: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
@@ -2600,6 +2662,20 @@ class SqlOrderAdapter:
                     target_sector_id=item_sector,
                     country_code=item_country,
                 )
+            stops_to_add = (
+                approved_stop_words
+                if approved_stop_words is not None
+                else (summary.get("proposed_stop_words") or [])
+            )
+            for sw in stops_to_add:
+                clean_sw = str(sw).strip().lower()
+                if clean_sw and " " not in clean_sw and len(clean_sw) >= 3:
+                    self.add_taxonomy_exclusion_rule(
+                        term=clean_sw,
+                        rule_type="query_stop_word",
+                        target_sector_id=None,
+                        country_code="ALL",
+                    )
         elif action == "override_company_ciiu" and isinstance(company_override, dict):
             self.update_company_semantic_profile(
                 country=company_override.get("country") or item_country,

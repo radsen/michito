@@ -2412,6 +2412,7 @@ def resolve_admin_hitl_review(review_id: str, request: Request, payload: Dict[st
         notes=str(payload.get("notes") or ""),
         resolved_by=str(payload.get("resolved_by") or "admin"),
         approved_exclusions=payload.get("approved_exclusions"),
+        approved_stop_words=payload.get("approved_stop_words"),
         company_override=payload.get("company_override"),
     )
     if not resolved:

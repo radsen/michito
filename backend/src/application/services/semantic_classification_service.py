@@ -188,16 +188,21 @@ class SemanticClassificationService:
             },
         }
 
-        models = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+        models = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest"]
         usage_data: Dict[str, Any] = {}
         chosen_model: Optional[str] = None
         parsed_classifications: Dict[int, Tuple[str, str, float]] = {}
 
         for model_name in models:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
+            model_body = dict(prompt_body)
+            gen_cfg = dict(prompt_body["generationConfig"])
+            if model_name == "gemini-2.5-flash":
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            model_body["generationConfig"] = gen_cfg
             try:
-                with httpx.Client(timeout=2.5) as client:
-                    resp = client.post(url, json=prompt_body)
+                with httpx.Client(timeout=6.0) as client:
+                    resp = client.post(url, json=model_body)
                     resp.raise_for_status()
                     data = resp.json()
                 text_response = data["candidates"][0]["content"]["parts"][0]["text"]
