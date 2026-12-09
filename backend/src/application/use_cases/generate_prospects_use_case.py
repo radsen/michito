@@ -1375,8 +1375,12 @@ class GenerateProspectsUseCase:
                             print(f"[GenerateProspects] RUES Open Data probe note: {rues_err}")
 
                     # G. Layer 3 Last-Resort Commercial Discovery (Google Places — OFF by default via system_settings)
+                    places_probed_initial = False
                     if len(raw_candidates) < t_quota and self.places_harvester:
+                        places_probed_initial = True
                         try:
+                            if getattr(self.places_harvester, "sql_adapter", None) is None and self.order_repository is not None:
+                                self.places_harvester.sql_adapter = self.order_repository
                             existing_ids = {
                                 str(r.get("nit") or r.get("rnc") or r.get("ruc") or r.get("tax_id") or "")
                                 for r in raw_candidates
@@ -1384,7 +1388,7 @@ class GenerateProspectsUseCase:
                             places_rows = self.places_harvester.fetch_candidates(
                                 country=c_code,
                                 city=target_city,
-                                include_keywords=keywords_include,
+                                include_keywords=kw_include or keywords_include,
                                 offer_description=offer_description or rfq_specifications,
                                 limit=max(t_quota - len(raw_candidates), 10),
                                 exclude_tax_ids=existing_ids,
@@ -1516,8 +1520,14 @@ class GenerateProspectsUseCase:
                         candidate_url = f"https://www.{candidate_domain}"
 
                     if candidate_url:
+                        is_places_url = str(item.get("data_source") or "").startswith("GOOGLE_PLACES_")
                         try:
-                            ok_site, audited_url, audit_note, extracted = web_auditor.audit_and_extract(candidate_url, company_name)
+                            if is_places_url:
+                                ok_site, audited_url, audit_note, extracted = web_auditor.audit_and_extract(
+                                    candidate_url, company_name, trust_verified_url=True
+                                )
+                            else:
+                                ok_site, audited_url, audit_note, extracted = web_auditor.audit_and_extract(candidate_url, company_name)
                             if ok_site and isinstance(extracted, dict):
                                 # Store multi-contact data & business evidence
                                 item["additional_emails"] = extracted.get("additional_emails", [])
@@ -1623,7 +1633,12 @@ class GenerateProspectsUseCase:
                     elif item.get("website_audit_status") == "ONLINE_ACTIVE_HTTP200" and candidate_url:
                         is_active_web, audited_url, audit_note = True, candidate_url, "Sitio Web Auditado y Activo HTTP 200"
                     else:
-                        audit_res = web_auditor.audit(candidate_url, company_name)
+                        is_places_url = str(item.get("data_source") or "").startswith("GOOGLE_PLACES_")
+                        audit_res = (
+                            web_auditor.audit(candidate_url, company_name, trust_verified_url=True)
+                            if is_places_url
+                            else web_auditor.audit(candidate_url, company_name)
+                        )
                         if isinstance(audit_res, (list, tuple)) and len(audit_res) >= 3:
                             is_active_web, audited_url, audit_note = audit_res[0], audit_res[1], audit_res[2]
                         else:
@@ -1975,6 +1990,7 @@ class GenerateProspectsUseCase:
             territory_evaluated = 0
             consecutive_empty_rounds = 0
             round_num = 1
+            places_probed_this_territory = bool(locals().get("places_probed_initial", False))
             current_round_items: List[Dict[str, Any]] = list(raw_candidates)
 
             sql_lakehouse = self.order_repository
@@ -1984,6 +2000,8 @@ class GenerateProspectsUseCase:
                     sql_lakehouse = SqlOrderAdapter()
                 except Exception:
                     sql_lakehouse = None
+            if self.places_harvester and getattr(self.places_harvester, "sql_adapter", None) is None and sql_lakehouse is not None:
+                self.places_harvester.sql_adapter = sql_lakehouse
 
             # Cross-Order Learned Exclusion Pre-Load: inject previously learned sector
             # contradictions (DB + in-memory taxonomy) before Round 1 begins.
@@ -2308,6 +2326,42 @@ class GenerateProspectsUseCase:
                                 break
                 except Exception as bf_err:
                     print(f"[GenerateProspects] Backfill Round {round_num} harvest note: {bf_err}")
+
+                # Layer 3 Last-Resort Backfill (Google Places — OFF by default, free-tier capped):
+                # When Layer 1 (Lakehouse) + Layer 2 (Gov Procurement) fall short after real
+                # relevance review (e.g. Round 1 yielded 0 or partial verified leads), invoke
+                # Google Places ONCE per territory to discover live commercial vendors with
+                # websites + phones cross-matched against Layer 1 national registries.
+                if (
+                    not is_mock_harvester
+                    and not places_probed_this_territory
+                    and self.places_harvester
+                    and territory_selected < t_quota
+                ):
+                    places_probed_this_territory = True
+                    try:
+                        places_bf = self.places_harvester.fetch_candidates(
+                            country=c_code,
+                            city=target_city,
+                            include_keywords=kw_include or keywords_include,
+                            offer_description=offer_description or rfq_specifications,
+                            limit=max((t_quota - territory_selected) * 2, 15),
+                            exclude_tax_ids=seen_territory_tax_ids,
+                        )
+                        added_places = 0
+                        for pr in (places_bf or []):
+                            pid = pr.get("tax_id") or pr.get("nit") or pr.get("rnc") or pr.get("ruc") or ""
+                            norm_p = re.sub(r"\D", "", str(pid)) or str(pid).strip()
+                            if norm_p and norm_p not in seen_territory_tax_ids:
+                                r_m, badge = loc_hierarchy.get_ring_for_city(pr.get("city") or target_city)
+                                pr.setdefault("concentric_ring", f"ring_{r_m}")
+                                pr.setdefault("fulfillment_match_type", badge)
+                                next_round_items.insert(0, pr)
+                                added_places += 1
+                        if added_places > 0:
+                            print(f"   [Layer 3 Backfill] Discovered {added_places} live commercial businesses via Google Places for {target_city} ({c_code}).")
+                    except Exception as places_bf_err:
+                        print(f"[GenerateProspects] Layer 3 Backfill note: {places_bf_err}")
 
                 harvest_time_total += time.time() - t_backfill_start
                 if not next_round_items:

@@ -346,14 +346,14 @@ class WebsiteAuditor:
 
         return False
 
-    def audit(self, raw_url: str, company_name: str) -> Tuple[bool, str, str]:
+    def audit(self, raw_url: str, company_name: str, trust_verified_url: bool = False) -> Tuple[bool, str, str]:
         """
         Returns (is_active_marketing_site, display_url, status_notes)
         """
         if not raw_url or raw_url.strip() in ("No Provisto", "Por verificar", "0", ""):
             return False, "Presencia en LinkedIn Corporativo", "Sin portal web registrado"
 
-        cache_key = f"{raw_url.strip().lower()}:{company_name.lower().strip()}"
+        cache_key = f"{raw_url.strip().lower()}:{company_name.lower().strip()}:{int(trust_verified_url)}"
         if cache_key in self._cache:
             if cache_key in self._contacts_cache:
                 self.last_extracted_contacts = self._contacts_cache[cache_key]
@@ -368,8 +368,15 @@ class WebsiteAuditor:
         parsed = urllib.parse.urlparse(url)
         domain = parsed.netloc.replace("www.", "")
 
-        # Check domain alignment with company name
-        if not self.check_domain_alignment(domain, company_name):
+        # Always reject free webmail, social profiles, and hijacked gambling/spam domains
+        disallowed = self.is_disallowed_domain(domain)
+        if disallowed:
+            res = (False, "Presencia en LinkedIn Corporativo", disallowed)
+            self._cache[cache_key] = res
+            return res
+
+        # Check domain alignment with company name (bypassed only for authoritative Google Places URLs)
+        if not trust_verified_url and not self.check_domain_alignment(domain, company_name):
             # Domain does not match company (e.g. outsourced accountant or holding email)
             res = (False, "Presencia en LinkedIn Corporativo", f"Dominio ({domain}) no alineado con la razón social")
             self._cache[cache_key] = res
@@ -388,8 +395,14 @@ class WebsiteAuditor:
                 final_parsed = urllib.parse.urlparse(final_url)
                 final_domain = final_parsed.netloc.replace("www.", "")
 
+                final_disallowed = self.is_disallowed_domain(final_domain)
+                if final_disallowed:
+                    res = (False, "Presencia en LinkedIn Corporativo", f"Redirige a {final_disallowed}")
+                    self._cache[cache_key] = res
+                    return res
+
                 # If redirected to a third party or different company domain
-                if not self.check_domain_alignment(final_domain, company_name):
+                if not trust_verified_url and not self.check_domain_alignment(final_domain, company_name):
                     res = (False, "Presencia en LinkedIn Corporativo", f"Redirige a dominio no alineado ({final_domain})")
                     self._cache[cache_key] = res
                     return res
@@ -528,12 +541,12 @@ class WebsiteAuditor:
         merged["additional_phones"] = [p for p in merged["phones"] if p != merged["primary_phone"]]
         return merged
 
-    def audit_and_extract(self, raw_url: str, company_name: str) -> Tuple[bool, str, str, Dict[str, Any]]:
+    def audit_and_extract(self, raw_url: str, company_name: str, trust_verified_url: bool = False) -> Tuple[bool, str, str, Dict[str, Any]]:
         """
         Audits candidate website and returns validation state along with extracted contacts (emails, WhatsApp, phones).
         """
-        is_ok, url, note = self.audit(raw_url, company_name)
-        cache_key = f"{(raw_url or '').strip().lower()}:{(company_name or '').lower().strip()}"
+        is_ok, url, note = self.audit(raw_url, company_name, trust_verified_url=trust_verified_url)
+        cache_key = f"{(raw_url or '').strip().lower()}:{(company_name or '').lower().strip()}:{int(trust_verified_url)}"
         contacts = self._contacts_cache.get(cache_key) or self.last_extracted_contacts or {
             "emails": [], "phones": [], "whatsapp": "", "primary_email": None, "primary_phone": None,
             "sales_emails": [], "procurement_emails": [], "executive_emails": [], "general_emails": [],
@@ -557,13 +570,14 @@ class WebsiteAuditor:
         def _worker(item: Dict[str, Any]):
             raw_url = item.get("website") or item.get("website_url") or ""
             company_name = item.get("company_name") or item.get("razon_social") or ""
+            is_places_url = str(item.get("data_source") or "").startswith("GOOGLE_PLACES_")
             if not raw_url and item.get("email") and "@" in item["email"]:
                 dom = item["email"].split("@")[1].strip().lower()
                 if not any(pub in dom for pub in ("gmail.com", "hotmail.com", "yahoo.com", "outlook.com")):
                     raw_url = f"https://www.{dom}"
             if not raw_url:
                 return None, (False, "Presencia en LinkedIn Corporativo", "Sin portal web registrado", {})
-            res = self.audit_and_extract(raw_url, company_name)
+            res = self.audit_and_extract(raw_url, company_name, trust_verified_url=is_places_url)
             return raw_url, res
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
