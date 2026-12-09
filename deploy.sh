@@ -99,7 +99,7 @@ SECRETS_SPEC="DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY
 GSM_MOUNTED_KEYS=" "
 
 if [ "${TARGET}" != "--only-web" ] && [ "${TARGET}" != "--only-web-deploy" ]; then
-    for opt_secret in HITL_REVIEW_WEBHOOK_URL ADMIN_API_KEY STREAM_SECRET_KEY SMTP_PASSWORD SLACK_SIGNING_SECRET; do
+    for opt_secret in HITL_REVIEW_WEBHOOK_URL ADMIN_API_KEY STREAM_SECRET_KEY SMTP_PASSWORD SLACK_SIGNING_SECRET GOOGLE_PLACES_API_KEY; do
         opt_ver="$($GCLOUD secrets versions list "${opt_secret}" --project="${PROJECT_ID}" --filter="state=ENABLED" --format="value(name)" --limit=1 2>/dev/null || true)"
         if [ -n "${opt_ver}" ]; then
             echo "--> Mounting Secret Manager key: ${opt_secret}:latest"

@@ -172,3 +172,57 @@ def test_google_places_disabled_by_default_and_enforces_budget_cap_and_l1_crossm
         mock_open_2.assert_not_called()
 
     RuntimeSettingsService._instance = None
+
+
+def test_google_places_daily_cap_staging_log_prod_hitl_alert_and_human_override(tmp_path, monkeypatch):
+    isolated_sql = SqlOrderAdapter(database_url=f"sqlite:///{tmp_path / 'places_daily.db'}")
+    RuntimeSettingsService._instance = None
+    rt = RuntimeSettingsService.get_instance(sql_adapter=isolated_sql)
+    rt.update("enable_places_fallback", True, updated_by="test")
+    rt.update("places_daily_call_budget", 2, updated_by="test")
+    rt.update("places_monthly_call_budget", 900, updated_by="test")
+    rt.update("places_allow_paid_overage", False, updated_by="test")
+
+    places = GooglePlacesDiscoveryAdapter(api_key="fake-places-key", sql_adapter=isolated_sql)
+    places._increment_daily_calls(2)  # Daily free cap (2/2) exhausted
+
+    # 1. In Staging: halts at $0.00 and does NOT fire Prod cost-approval alert
+    monkeypatch.setenv("ENVIRONMENT", "staging")
+    with patch("src.adapters.alerts.webhook_alert_adapter.WebhookAlertAdapter.send_budget_cap_hitl_alert") as mock_alert, \
+         patch("urllib.request.urlopen") as mock_open:
+        res_stg = places.fetch_candidates(country="DO", city="Nacional", include_keywords=["lockers"], limit=5)
+        assert res_stg == []
+        mock_open.assert_not_called()
+        mock_alert.assert_not_called()
+
+    # 2. In Production: halts at $0.00 AND fires strictly ONE deduplicated HITL cost-approval alert per day
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    with patch("src.adapters.alerts.webhook_alert_adapter.WebhookAlertAdapter.send_budget_cap_hitl_alert") as mock_alert, \
+         patch("urllib.request.urlopen") as mock_open:
+        res_prod_1 = places.fetch_candidates(country="DO", city="Nacional", include_keywords=["lockers"], limit=5)
+        res_prod_2 = places.fetch_candidates(country="DO", city="Nacional", include_keywords=["lockers"], limit=5)
+        assert res_prod_1 == [] and res_prod_2 == []
+        mock_open.assert_not_called()
+        assert mock_alert.call_count == 1  # Strictly deduplicated per day!
+
+    # 3. Human explicitly approves paid overage -> calls immediately resume
+    rt.update("places_allow_paid_overage", True, updated_by="radsen")
+    mock_payload = {
+        "places": [
+            {
+                "id": "ChIJOveragePlace1",
+                "displayName": {"text": "Muebles Metalicos RD"},
+                "formattedAddress": "Santo Domingo, RD",
+                "internationalPhoneNumber": "+1 809-555-7777",
+                "websiteUri": "https://mueblesmetalicos.do",
+                "businessStatus": "OPERATIONAL",
+            }
+        ]
+    }
+    with patch("urllib.request.urlopen", return_value=_mock_http_response(mock_payload)) as mock_open:
+        res_approved = places.fetch_candidates(country="DO", city="Nacional", include_keywords=["lockers"], limit=5)
+        assert mock_open.call_count == 1
+        assert len(res_approved) == 1
+        assert res_approved[0]["company_name"] == "Muebles Metalicos RD"
+
+    RuntimeSettingsService._instance = None

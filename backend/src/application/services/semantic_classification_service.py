@@ -193,21 +193,18 @@ class SemanticClassificationService:
             },
         }
 
-        models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
+        from src.application.services.ai_model_router import GLOBAL_AI_MODEL_ROUTER
+
+        models = GLOBAL_AI_MODEL_ROUTER.get_ordered_models()
         usage_data: Dict[str, Any] = {}
         chosen_model: Optional[str] = None
         parsed_classifications: Dict[int, Tuple[str, str, float]] = {}
 
         for model_name in models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
-            model_body = dict(prompt_body)
-            gen_cfg = dict(prompt_body["generationConfig"])
-            if model_name.startswith("gemini-3"):
-                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
-            model_body["generationConfig"] = gen_cfg
+            url, headers, model_body = GLOBAL_AI_MODEL_ROUTER.build_gemini_request(model_name, self.api_key, prompt_body)
             try:
                 with httpx.Client(timeout=6.0) as client:
-                    resp = client.post(url, json=model_body)
+                    resp = client.post(url, headers=headers, json=model_body)
                     resp.raise_for_status()
                     data = resp.json()
                 text_response = data["candidates"][0]["content"]["parts"][0]["text"]
@@ -221,10 +218,13 @@ class SemanticClassificationService:
                     conf = float(entry.get("confidence", 0.85))
                     if c_id is not None and code:
                         parsed_classifications[c_id] = (code, title, conf)
+                GLOBAL_AI_MODEL_ROUTER.record_success(model_name)
                 break
             except Exception as e:
+                status_code = getattr(getattr(e, "response", None), "status_code", None)
                 safe_err = re.sub(r"key=[^&\s'\"]+", "key=[REDACTED]", str(e))
                 logger.warning(f"Batch Gemini classification failed on model {model_name}: {safe_err}")
+                GLOBAL_AI_MODEL_ROUTER.record_failure(model_name, status_code=status_code, reason=safe_err)
                 continue
 
         # Financial Observability Metrics

@@ -785,7 +785,8 @@ class BriefParserService:
             "1. 'keywords_include' MUST ONLY contain specific industry/product nouns or compound phrases (e.g. 'constructora', 'obras civiles', 'edificaciones', 'alimentos'). NEVER output solitary generic words like 'desarrollo', 'distribuidora', 'empresa', 'proveedor', 'mayorista', 'fabricante', 'soluciones', or 'servicios'.\n"
             "2. If the user allocates specific counts per city (e.g. 'Cali unas 50 y Barranquilla 40 y en todo Colombia 10'), allocate exact numbers in 'allocated_leads' for each location.\n"
             "3. Tier 3 is strictly restricted to orders where 100% of locations are in Colombia ('CO'). If locations include 'DO', 'EC', or are mixed, tier MUST be 2 or 1.\n"
-            "4. SPATIAL & REGIONAL DISAMBIGUATION: If the user mentions 'republica', 'en toda republica', 'RD', 'Piantini', 'Naco', 'Santo Domingo', resolve country to 'DO' (Dominican Republic). If the user mentions street addresses or coordinates, reverse-geocode to the corresponding municipality/country. If location is genuinely ambiguous or omitted, set 'geographic_ambiguity': true and list suggested_jurisdictions."
+            "4. SPATIAL & REGIONAL DISAMBIGUATION: If the user mentions 'republica', 'en toda republica', 'RD', 'Piantini', 'Naco', 'Santo Domingo', resolve country to 'DO' (Dominican Republic). If the user mentions street addresses or coordinates, reverse-geocode to the corresponding municipality/country. If location is genuinely ambiguous or omitted, set 'geographic_ambiguity': true and list suggested_jurisdictions.\n"
+            "5. HARDWARE & BRAND PROCUREMENT CIIUs: When the buyer asks for suppliers/resellers of physical technology, computers, cameras, videoconferencing, audio/visual gear, or branded hardware (e.g. Logitech, Cisco, Poly, HP, Dell), ALWAYS include wholesale equipment CIIU codes '4651' (Computers & Peripherals) and '4652' (Electronic & Telecommunications Equipment) — never rely solely on software/repair codes like 6209 or 9511."
         )
 
         base_body = {
@@ -797,7 +798,9 @@ class BriefParserService:
             },
         }
 
-        models_to_try = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
+        from src.application.services.ai_model_router import GLOBAL_AI_MODEL_ROUTER
+
+        models_to_try = GLOBAL_AI_MODEL_ROUTER.get_ordered_models()
         last_error = None
         usage_data = {}
         chosen_model = None
@@ -808,24 +811,22 @@ class BriefParserService:
             if remaining <= 0.5:
                 last_error = last_error or "Gemini parse wall-clock budget (7.5s) exceeded"
                 break
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
-            body = dict(base_body)
-            gen_cfg = dict(base_body["generationConfig"])
-            if model_name.startswith("gemini-3"):
-                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
-            body["generationConfig"] = gen_cfg
+            url, headers, body = GLOBAL_AI_MODEL_ROUTER.build_gemini_request(model_name, self.api_key, base_body)
             try:
                 with httpx.Client(timeout=min(4.5, remaining)) as client:
-                    resp = client.post(url, json=body)
+                    resp = client.post(url, headers=headers, json=body)
                     resp.raise_for_status()
                     data = resp.json()
                 text_response = data["candidates"][0]["content"]["parts"][0]["text"]
                 usage_data = data.get("usageMetadata", {})
                 chosen_model = model_name
                 result = json.loads(text_response)
+                GLOBAL_AI_MODEL_ROUTER.record_success(model_name)
                 break
             except Exception as e:
+                status_code = getattr(getattr(e, "response", None), "status_code", None)
                 last_error = re.sub(r"key=[^&\s'\"]+", "key=[REDACTED]", str(e))
+                GLOBAL_AI_MODEL_ROUTER.record_failure(model_name, status_code=status_code, reason=last_error)
                 continue
         else:
             raise RuntimeError(f"All Gemini Flash models failed. Last error: {last_error}")

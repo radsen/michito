@@ -114,6 +114,18 @@ DEFAULT_RUNTIME_SETTINGS: Dict[str, Dict[str, Any]] = {
         "min": 10,
         "max": 95,
     },
+    "hitl_hold_fallback_orders": {
+        "value": True,
+        "type": "bool",
+        "category": "hitl",
+        "description": "Hold live orders in 'pending_hitl_review' ($0 charged) if ALL AI reviewer models fail and heuristic fallback had to run, protecting 98% accuracy.",
+    },
+    "ai_model_ladder": {
+        "value": ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"],
+        "type": "json",
+        "category": "ai",
+        "description": "Ordered Gemini model failover ladder (hot-reloadable without redeploy). Rate-limited models enter a 5-minute cooldown automatically.",
+    },
     "enable_places_fallback": {
         "value": False,
         "type": "bool",
@@ -128,6 +140,14 @@ DEFAULT_RUNTIME_SETTINGS: Dict[str, Dict[str, Any]] = {
         "min": 1,
         "max": 10,
     },
+    "places_daily_call_budget": {
+        "value": 30,
+        "type": "int",
+        "category": "sourcing",
+        "description": "Daily free-tier Google Places request cap (~30/day stays inside 1,000 free calls/month = $0.00).",
+        "min": 1,
+        "max": 2000,
+    },
     "places_monthly_call_budget": {
         "value": 900,
         "type": "int",
@@ -135,6 +155,12 @@ DEFAULT_RUNTIME_SETTINGS: Dict[str, Dict[str, Any]] = {
         "description": "Monthly Google Places request cap (default 900 stays strictly inside the 1,000/month free tier).",
         "min": 10,
         "max": 50000,
+    },
+    "places_allow_paid_overage": {
+        "value": False,
+        "type": "bool",
+        "category": "sourcing",
+        "description": "Human-approved kill switch allowing Google Places calls beyond the free daily/monthly cap in Production (default False = $0.00 hard stop).",
     },
 }
 

@@ -1721,7 +1721,9 @@ def download_deliverable(order_id: str, file_type: str):
         )
 
     payment_status = (order.get("payment", {}).get("status") or "").lower()
-    is_paid = (order_status in ("paid", "completed", "fulfilled")) or (payment_status in ("approved", "paid"))
+    is_paid = (
+        order_status in ("paid", "completed", "fulfilled", "courtesy_delivered", "delivered")
+    ) or (payment_status in ("approved", "paid", "courtesy_free", "courtesy"))
 
     if not is_paid:
         raise HTTPException(

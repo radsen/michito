@@ -392,7 +392,9 @@ class SqlOrderAdapter:
                     d["payment"]["total_price_cop"] = d["total_price_cop"]
                     d["payment"]["amount_in_cents_cop"] = d["amount_in_cents_cop"]
                 d["error_message"] = getattr(order_obj, "error_message", None)
-                is_paid = (d.get("status") == "paid") or ((payment.get("status") or "").lower() in ("approved", "paid"))
+                is_paid = (
+                    d.get("status") in ("paid", "courtesy_delivered", "completed", "fulfilled", "delivered")
+                ) or ((payment.get("status") or "").lower() in ("approved", "paid", "courtesy_free", "courtesy"))
                 d["csv_download_url"] = f"/api/v1/orders/{order_id}/download/csv" if is_paid else None
                 d["full_csv_download_url"] = f"/api/v1/orders/{order_id}/download/full_csv" if is_paid else None
                 d["xlsx_download_url"] = f"/api/v1/orders/{order_id}/download/xlsx" if is_paid else None

@@ -471,6 +471,36 @@ class OrderWorkerDaemon:
                     except Exception as hitl_alert_err:
                         logger.warning(f"[WorkerDaemon] HITL Slack dispatch skipped for `{order_id}`: {hitl_alert_err}")
 
+            # AI Outage Accuracy Shield: If ALL AI reviewer models failed in a live environment
+            # (`used_fallback=True` with reviewed leads), NEVER auto-charge on heuristic-only results.
+            # Hold safely in `pending_hitl_review` ($0 charged) so humans can retry or switch `ai_model_ladder`.
+            is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
+            hold_fallback = bool(rt_settings.get("hitl_hold_fallback_orders", True))
+            allow_fallback_hold = (not is_test_env) or (os.getenv("ENFORCE_FALLBACK_HOLD_IN_TESTS") == "1")
+            if (
+                hold_fallback
+                and allow_fallback_hold
+                and isinstance(relevance_audit, dict)
+                and relevance_audit.get("used_fallback")
+                and int(relevance_audit.get("total_reviewed", 0)) > 0
+                and hasattr(self.order_repository, "mark_pending_hitl_review")
+            ):
+                fallback_hold_msg = (
+                    "Nuestro auditor inteligente está temporalmente saturado. Para proteger nuestra garantía "
+                    "de precisión (98%+), tu lote quedó en revisión prioritaria sin ningún cobro hasta completar "
+                    "la auditoría completa."
+                )
+                print(
+                    f"[WorkerDaemon] [HITL] All AI reviewer models failed (`used_fallback=True`) for `{order_id}`. "
+                    f"Holding in `pending_hitl_review` ($0 charged) to protect accuracy."
+                )
+                self.order_repository.mark_pending_hitl_review(
+                    order_id=order_id,
+                    reason=fallback_hold_msg,
+                    relevance_audit=relevance_audit,
+                )
+                return True
+
             if total_qualified == 0:
                 err_msg = job_result.get("message") or "No se encontraron prospectos que superaran los filtros de calidad o el registro mercantil estuvo inaccesible."
                 hold_zero_yield = bool(rt_settings.get("hitl_hold_zero_yield_orders", True))

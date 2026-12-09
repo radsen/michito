@@ -71,10 +71,100 @@ class GooglePlacesDiscoveryAdapter:
         self.sql_adapter = sql_adapter
         self.timeout = timeout
         self._monthly_calls_cache: Dict[str, int] = {}
+        self._daily_calls_cache: Dict[str, int] = {}
+        self._alerted_days_cache: Set[str] = set()
 
     @staticmethod
     def _month_counter_key() -> str:
         return f"places_calls_{datetime.now(timezone.utc).strftime('%Y_%m')}"
+
+    @staticmethod
+    def _day_counter_key() -> str:
+        return f"places_calls_{datetime.now(timezone.utc).strftime('%Y_%m_%d')}"
+
+    @staticmethod
+    def _day_alert_key() -> str:
+        return f"places_cap_alerted_{datetime.now(timezone.utc).strftime('%Y_%m_%d')}"
+
+    def _get_daily_calls_used(self) -> int:
+        key = self._day_counter_key()
+        if self.sql_adapter and hasattr(self.sql_adapter, "get_system_setting"):
+            try:
+                raw = self.sql_adapter.get_system_setting(key)
+                if raw is not None:
+                    return int(raw)
+            except Exception:
+                pass
+        return self._daily_calls_cache.get(key, 0)
+
+    def _increment_daily_calls(self, delta: int = 1) -> int:
+        key = self._day_counter_key()
+        new_val = self._get_daily_calls_used() + delta
+        self._daily_calls_cache[key] = new_val
+        if self.sql_adapter and hasattr(self.sql_adapter, "set_system_setting"):
+            try:
+                self.sql_adapter.set_system_setting(key, str(new_val), updated_by="places_budget_guard")
+            except Exception:
+                pass
+        return new_val
+
+    def _handle_cap_reached(
+        self,
+        cap_scope: str,
+        daily_used: int,
+        daily_cap: int,
+        monthly_used: int,
+        monthly_cap: int,
+        country: str,
+        query_preview: str,
+    ) -> None:
+        """
+        Environment-aware budget ceiling handler:
+        - Staging/Dev: logs an explicit free-tier cap notice and halts at $0.00.
+        - Production: halts at $0.00 AND sends 1 deduplicated P1 HITL Slack cost-approval
+          card per UTC day so operators can authorize paid overage if desired.
+        """
+        env = (os.getenv("ENVIRONMENT") or "development").strip().lower()
+        if env in ("prod", "production"):
+            alert_key = self._day_alert_key()
+            already_alerted = alert_key in self._alerted_days_cache
+            if not already_alerted and self.sql_adapter and hasattr(self.sql_adapter, "get_system_setting"):
+                try:
+                    already_alerted = bool(self.sql_adapter.get_system_setting(alert_key))
+                except Exception:
+                    pass
+            logger.warning(
+                f"[GooglePlacesDiscovery] [PROD CAP REACHED] {cap_scope} free-tier cap reached "
+                f"(Daily: {daily_used}/{daily_cap}, Monthly: {monthly_used}/{monthly_cap}). "
+                f"Halting Layer 3 calls at $0.00 pending human cost approval."
+            )
+            if not already_alerted:
+                self._alerted_days_cache.add(alert_key)
+                if self.sql_adapter and hasattr(self.sql_adapter, "set_system_setting"):
+                    try:
+                        self.sql_adapter.set_system_setting(alert_key, "1", updated_by="places_budget_guard")
+                    except Exception:
+                        pass
+                try:
+                    from src.adapters.alerts.webhook_alert_adapter import WebhookAlertAdapter
+                    WebhookAlertAdapter().send_budget_cap_hitl_alert(
+                        service_name="Google Places API (Layer 3)",
+                        cap_scope=cap_scope,
+                        daily_used=daily_used,
+                        daily_cap=daily_cap,
+                        monthly_used=monthly_used,
+                        monthly_cap=monthly_cap,
+                        country=country,
+                        query_preview=query_preview,
+                    )
+                except Exception as alert_err:
+                    logger.warning(f"[GooglePlacesDiscovery] Could not dispatch Prod HITL budget alert: {alert_err}")
+        else:
+            logger.warning(
+                f"[GooglePlacesDiscovery] [{env.upper()} CAP REACHED] {cap_scope} free-tier limit reached "
+                f"(Daily: {daily_used}/{daily_cap}, Monthly: {monthly_used}/{monthly_cap}). "
+                f"Cannot fetch more leads from Google Places without paid tier — halting cleanly at $0.00."
+            )
 
     def _get_monthly_calls_used(self) -> int:
         key = self._month_counter_key()
@@ -137,12 +227,14 @@ class GooglePlacesDiscoveryAdapter:
         offer_description: Optional[str] = None,
         limit: int = 20,
         max_calls: Optional[int] = None,
+        daily_budget: Optional[int] = None,
         monthly_budget: Optional[int] = None,
         exclude_tax_ids: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Discovers active commercial businesses in ANY country via Google Places Text Search,
-        strictly bounded by per-order and monthly free-tier caps.
+        strictly bounded by per-order, daily, and monthly free-tier caps unless a human
+        explicitly authorizes paid overage (`places_allow_paid_overage=True`).
         """
         if not self.api_key:
             logger.debug("[GooglePlacesDiscovery] GOOGLE_PLACES_API_KEY not configured; skipping Layer 3.")
@@ -155,15 +247,11 @@ class GooglePlacesDiscoveryAdapter:
             return []
 
         order_call_cap = int(max_calls if max_calls is not None else rt.get("places_max_calls_per_order", 3))
+        day_cap = int(daily_budget if daily_budget is not None else rt.get("places_daily_call_budget", 30))
         month_cap = int(monthly_budget if monthly_budget is not None else rt.get("places_monthly_call_budget", 900))
+        allow_paid_overage = bool(rt.get("places_allow_paid_overage", False))
+        used_today = self._get_daily_calls_used()
         used_this_month = self._get_monthly_calls_used()
-
-        if used_this_month >= month_cap:
-            logger.warning(
-                f"[GooglePlacesDiscovery] Monthly budget cap reached ({used_this_month}/{month_cap}). "
-                f"Halting Layer 3 calls to protect financial model."
-            )
-            return []
 
         c_code = (country or "CO").strip().upper()
         country_name = COUNTRY_NAMES.get(c_code, c_code)
@@ -178,6 +266,15 @@ class GooglePlacesDiscoveryAdapter:
             return []
 
         text_query = f"proveedores {core_query} en {loc_phrase}"
+
+        if not allow_paid_overage:
+            if used_today >= day_cap:
+                self._handle_cap_reached("DAILY", used_today, day_cap, used_this_month, month_cap, c_code, text_query)
+                return []
+            if used_this_month >= month_cap:
+                self._handle_cap_reached("MONTHLY", used_today, day_cap, used_this_month, month_cap, c_code, text_query)
+                return []
+
         excluded = set(exclude_tax_ids or set())
 
         candidates: List[Dict[str, Any]] = []
@@ -185,7 +282,11 @@ class GooglePlacesDiscoveryAdapter:
         next_token: Optional[str] = None
         calls_made = 0
 
-        while len(candidates) < limit and calls_made < order_call_cap and (used_this_month + calls_made) < month_cap:
+        while (
+            len(candidates) < limit
+            and calls_made < order_call_cap
+            and (allow_paid_overage or ((used_today + calls_made) < day_cap and (used_this_month + calls_made) < month_cap))
+        ):
             data = self._execute_text_search(
                 text_query=text_query,
                 country_code=c_code,
@@ -193,6 +294,7 @@ class GooglePlacesDiscoveryAdapter:
                 page_token=next_token,
             )
             calls_made += 1
+            self._increment_daily_calls(1)
             self._increment_monthly_calls(1)
 
             places = data.get("places") or []

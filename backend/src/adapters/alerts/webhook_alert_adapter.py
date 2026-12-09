@@ -425,3 +425,69 @@ class WebhookAlertAdapter:
         except Exception as e:
             logger.warning(f"[HITLReview] Failed to dispatch HITL card: {e}")
             return False
+
+    def send_budget_cap_hitl_alert(
+        self,
+        service_name: str,
+        cap_scope: str,
+        daily_used: int,
+        daily_cap: int,
+        monthly_used: int,
+        monthly_cap: int,
+        estimated_unit_cost_usd: float = 0.035,
+        country: str = "",
+        query_preview: str = "",
+    ) -> bool:
+        """
+        Dispatches a deduplicated P1 HITL approval card in Production when a free-tier
+        external discovery API cap (e.g., Google Places 30/day or 900/month) is exhausted,
+        asking operators whether to authorize paid overage via `/api/v1/admin/settings`.
+        """
+        dest_url = self.hitl_webhook_url or self.webhook_url
+        raw_env = (os.environ.get("ENVIRONMENT") or "development").upper()
+
+        logger.warning(
+            f"[HITLBudgetGate] [{raw_env}] {service_name} {cap_scope} free-tier cap reached "
+            f"(Daily: {daily_used}/{daily_cap}, Monthly: {monthly_used}/{monthly_cap}). "
+            f"Layer 3 paused at $0.00 pending human cost approval."
+        )
+
+        if not dest_url or os.environ.get("ENVIRONMENT") == "test" or os.environ.get("TESTING") == "1":
+            return False
+
+        est_cop = round(estimated_unit_cost_usd * 3600)
+        card_text = (
+            f"*[{raw_env}] [P1 - COST APPROVAL REQUIRED] {service_name} Free-Tier Cap Reached ({cap_scope})*\n"
+            f"*Usage*: Daily `{daily_used}/{daily_cap}` | Monthly `{monthly_used}/{monthly_cap}`\n"
+            f"*Current Action*: Paused at `$0.00` (`places_allow_paid_overage=false`).\n"
+            f"*Estimated Overage Cost*: ~`${estimated_unit_cost_usd:.3f} USD` (~`${est_cop:,} COP`) per request (up to 20 discovered B2B companies).\n"
+        )
+        if country or query_preview:
+            card_text += f"*Triggered By*: `{country or 'ALL'}` — `{(query_preview or '')[:140]}`\n"
+        card_text += (
+            "*Approve Paid Overage*: `PATCH /api/v1/admin/settings` with "
+            "`{\"places_allow_paid_overage\": true, \"places_daily_call_budget\": 100}`\n"
+            "*Keep Paused ($0)*: No action required — counter resets automatically next UTC day/month."
+        )
+
+        try:
+            if "slack.com" in dest_url:
+                body = {"text": card_text}
+            elif "discord.com" in dest_url:
+                body = {"username": "Michito Cost Guard", "content": card_text[:1900]}
+            else:
+                body = {
+                    "event": "michito.hitl.budget_cap",
+                    "environment": raw_env,
+                    "service": service_name,
+                    "cap_scope": cap_scope,
+                    "daily_used": daily_used,
+                    "daily_cap": daily_cap,
+                    "monthly_used": monthly_used,
+                    "monthly_cap": monthly_cap,
+                }
+            res = requests.post(dest_url, json=body, headers={"Content-Type": "application/json"}, timeout=3.5)
+            return res.status_code in (200, 201, 204)
+        except Exception as e:
+            logger.warning(f"[HITLBudgetGate] Failed to dispatch budget approval alert: {e}")
+            return False

@@ -1876,6 +1876,32 @@ class GenerateProspectsUseCase:
                         else "Dirección General / Gerencia General"
                     )
 
+                    raw_lead_city = str(item.get("city") or "").strip()
+                    lead_dept = str(item.get("department") or c_region or "").strip()
+                    lead_addr = str(item.get("address") or "").strip()
+                    if not raw_lead_city or raw_lead_city.lower() in ("no provisto", "no registra", "sin definir", "n/a", "nacional", "all"):
+                        dept_addr_l = f"{lead_dept} {lead_addr}".lower()
+                        if "bogot" in dept_addr_l or "distrito capital" in dept_addr_l:
+                            raw_lead_city = "Bogotá"
+                        elif "medell" in dept_addr_l:
+                            raw_lead_city = "Medellín"
+                        elif "cali" in dept_addr_l:
+                            raw_lead_city = "Cali"
+                        elif "barranquilla" in dept_addr_l:
+                            raw_lead_city = "Barranquilla"
+                        elif "santo domingo" in dept_addr_l or "distrito nacional" in dept_addr_l:
+                            raw_lead_city = "Santo Domingo"
+                        elif "quito" in dept_addr_l or "pichincha" in dept_addr_l:
+                            raw_lead_city = "Quito"
+                        elif "guayaquil" in dept_addr_l or "guayas" in dept_addr_l:
+                            raw_lead_city = "Guayaquil"
+                        elif target_city and target_city.lower() not in ("all", "nacional"):
+                            raw_lead_city = target_city
+                        elif lead_dept and lead_dept.lower() not in ("all", "nacional", "no provisto"):
+                            raw_lead_city = lead_dept
+                        else:
+                            raw_lead_city = target_city or "Nacional"
+
                     lead_record = {
                         "company_name": company_name,
                         "clean_name": clean_name,
@@ -1886,8 +1912,8 @@ class GenerateProspectsUseCase:
                         "country": c_code,
                         "country_name": c_country_name,
                         "currency": c_currency,
-                        "city": item.get("city") or target_city,
-                        "department": item.get("department") or c_region,
+                        "city": raw_lead_city,
+                        "department": lead_dept,
                         "concentric_ring": lead_ring,
                         "fulfillment_match_type": lead_match_type,
                         "fulfillment_city": reg_city,

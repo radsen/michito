@@ -568,8 +568,8 @@ def test_gemini_25_flash_disables_thinking_budget_for_fast_json(monkeypatch):
         def __exit__(self, *args):
             return False
 
-        def post(self, url, json=None):
-            captured_payloads.append((url, json))
+        def post(self, url, headers=None, json=None):
+            captured_payloads.append((url, headers, json))
             if "BriefParser" in str(json) or "keywords_include" in str(json):
                 return _FakeResp({
                     "directionality": "client_to_vendors",
@@ -627,9 +627,106 @@ def test_gemini_25_flash_disables_thinking_budget_for_fast_json(monkeypatch):
     assert res["noisy_query_keywords"] == ["urgentisimo"]  # 'logitech' safely blocked because it is in must_be!
 
     assert len(captured_payloads) == 3
-    for url, payload in captured_payloads:
+    for url, headers, payload in captured_payloads:
         assert "gemini-3-flash-preview" in url
+        assert "key=" not in url  # API key MUST be in header, never logged in URL
+        assert headers and headers.get("x-goog-api-key") == "fake-key"
         assert payload["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+
+
+def test_ai_model_router_cooldown_and_fallback_outage_shield(isolated_db, monkeypatch):
+    from src.application.services.ai_model_router import AIModelRouter
+
+    router = AIModelRouter(cooldown_seconds=300.0)
+    assert router.get_ordered_models()[0] == "gemini-3-flash-preview"
+
+    # Simulate 429 rate-limit on primary model -> immediately switches to healthy second model
+    router.record_failure("gemini-3-flash-preview", status_code=429, reason="Too Many Requests")
+    ordered = router.get_ordered_models()
+    assert ordered[0] == "gemini-3.1-flash-lite"
+    assert ordered[-1] == "gemini-3-flash-preview"
+
+    # Recovery clears cooldown
+    router.record_success("gemini-3-flash-preview")
+    assert router.get_ordered_models()[0] == "gemini-3-flash-preview"
+
+    # Verify AI Outage Accuracy Shield holds order in pending_hitl_review ($0) when ALL models fail
+    monkeypatch.setenv("ENFORCE_FALLBACK_HOLD_IN_TESTS", "1")
+    order = isolated_db.create_order(
+        client_name="Outage Shield Buyer",
+        client_email="shield@example.com",
+        client_phone="+573001234567",
+        campaign_id="shield_test",
+        city="Bogotá",
+        country="CO",
+        limit=10,
+        tier=2,
+        status="intake_submitted",
+    )
+    oid = order["order_id"]
+    mock_uc = MagicMock()
+    mock_uc.execute.return_value = {
+        "status": "success",
+        "total_qualified": 5,
+        "leads": [{"company_name": f"Co {i}"} for i in range(5)],
+        "relevance_audit": {
+            "rounds_executed": 1,
+            "total_reviewed": 10,
+            "total_accepted": 5,
+            "total_rejected": 5,
+            "used_fallback": True,
+            "termination_reason": "QUOTA_FILLED",
+        },
+    }
+    mock_alerts = MagicMock()
+    daemon = OrderWorkerDaemon(
+        order_repository=isolated_db,
+        use_case=mock_uc,
+        storage_adapter=MagicMock(),
+        alert_dispatcher=mock_alerts,
+    )
+    ok = daemon.process_order(order)
+    assert ok is True
+    refreshed = isolated_db.get_order(oid)
+    assert refreshed is not None
+    assert refreshed["status"] == "pending_hitl_review"
+    mock_alerts.send_hitl_review_card.assert_called_once()
+
+
+def test_courtesy_delivered_order_unlocks_csv_download(isolated_db, tmp_path, monkeypatch):
+    import src.entrypoints.api.main as api_main
+    monkeypatch.setattr(api_main, "sql_adapter", isolated_db)
+
+    csv_file = tmp_path / "courtesy.csv"
+    csv_file.write_text("Company Name,Email\nAddsys SAS,info@addsys-ti.com\n", encoding="utf-8")
+
+    ord_obj = isolated_db.create_order(
+        client_name="Courtesy Buyer",
+        client_email="courtesy@example.com",
+        client_phone="+573001234567",
+        campaign_id="courtesy_dl",
+        city="Bogotá",
+        country="CO",
+        limit=10,
+        tier=2,
+        status="intake_submitted",
+        payment_amount_in_cents=0,
+    )
+    oid = ord_obj["order_id"]
+    isolated_db.complete_order(
+        order_id=oid,
+        worker_result={
+            "total_qualified": 2,
+            "csv_path": str(csv_file),
+            "sample_teaser": [{"company_name": "Addsys SAS"}],
+        },
+        amount_in_cents=0,
+    )
+
+    client = TestClient(app)
+    r_dl = client.get(f"/api/v1/orders/{oid}/download/csv")
+    assert r_dl.status_code == 200
+    assert "Addsys SAS" in r_dl.text
 
 
 def test_website_auditor_and_reviewer_block_webmail_gambling_and_ministries():

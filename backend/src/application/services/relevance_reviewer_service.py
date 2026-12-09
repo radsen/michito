@@ -399,18 +399,15 @@ class RelevanceReviewerService:
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
         }
 
+        from src.application.services.ai_model_router import GLOBAL_AI_MODEL_ROUTER
+
         calls_made = 0
-        for model_name in self.MODELS_LADDER:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
-            body = dict(base_body)
-            gen_cfg = dict(base_body["generationConfig"])
-            if model_name.startswith("gemini-3"):
-                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
-            body["generationConfig"] = gen_cfg
+        for model_name in GLOBAL_AI_MODEL_ROUTER.get_ordered_models():
+            url, headers, body = GLOBAL_AI_MODEL_ROUTER.build_gemini_request(model_name, self.api_key, base_body)
             try:
                 calls_made += 1
                 with httpx.Client(timeout=self.timeout) as client:
-                    resp = client.post(url, json=body)
+                    resp = client.post(url, headers=headers, json=body)
                     if resp.status_code == 200:
                         data = resp.json()
                         usage = data.get("usageMetadata", {})
@@ -424,6 +421,7 @@ class RelevanceReviewerService:
                         noisy_kws = parsed.get("noisy_query_keywords", [])
                         if not isinstance(noisy_kws, list):
                             noisy_kws = []
+                        GLOBAL_AI_MODEL_ROUTER.record_success(model_name)
                         return (
                             verdict_map,
                             [str(t) for t in neg_terms if t],
@@ -434,9 +432,16 @@ class RelevanceReviewerService:
                             },
                             calls_made,
                         )
+                    GLOBAL_AI_MODEL_ROUTER.record_failure(
+                        model_name,
+                        status_code=resp.status_code,
+                        reason=f"HTTP {resp.status_code}",
+                    )
             except Exception as e:
+                status_code = getattr(getattr(e, "response", None), "status_code", None)
                 safe_err = re.sub(r"key=[^&\s'\"]+", "key=[REDACTED]", str(e))
                 logger.warning(f"[RelevanceReviewer] Model {model_name} failed: {safe_err}")
+                GLOBAL_AI_MODEL_ROUTER.record_failure(model_name, status_code=status_code, reason=safe_err)
                 continue
 
         return None, [], [], {"prompt_tokens": 0, "candidates_tokens": 0}, calls_made
