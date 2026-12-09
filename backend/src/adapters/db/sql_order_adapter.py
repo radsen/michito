@@ -2710,67 +2710,92 @@ class SqlOrderAdapter:
 
         c_code = (country or "CO").strip().upper()
         now = datetime.now(timezone.utc)
+
+        # Deduplicate and normalize rows upfront (required for single-statement ON CONFLICT bulk upsert)
+        prepared_by_id: Dict[str, Dict[str, Any]] = {}
+        for rec in records:
+            raw_tid = str(rec.get("tax_id") or rec.get("nit") or rec.get("rnc") or rec.get("ruc") or "").strip()
+            clean_tid = _re.sub(r"\D", "", raw_tid) or raw_tid
+            if not clean_tid:
+                continue
+            legal_name = str(rec.get("legal_name") or rec.get("company_name") or "").strip()
+            if not legal_name:
+                continue
+
+            company_id = f"{c_code}_{clean_tid}"
+            clean_name = _re.sub(r"\s+", " ", legal_name.lower()).strip()
+            trade_name = str(rec.get("trade_name") or "").strip() or None
+            muni = str(rec.get("municipality") or rec.get("city") or "Nacional").strip()
+            dept = str(rec.get("department") or rec.get("province") or "").strip() or None
+            addr = str(rec.get("address") or "").strip() or None
+            ciiu = str(rec.get("primary_ciiu") or rec.get("ciiu_code") or "").strip() or None
+            macrosector = str(rec.get("macrosector") or rec.get("sector") or "").strip() or None
+            summary = str(rec.get("business_summary") or "").strip() or None
+            corp_type = str(rec.get("corporate_type") or "").strip() or None
+
+            prepared_by_id[company_id] = {
+                "company_id": company_id,
+                "tax_id": clean_tid[:32],
+                "country": c_code,
+                "legal_name": legal_name[:255],
+                "clean_name": clean_name[:255],
+                "trade_name": trade_name[:255] if trade_name else None,
+                "department": dept[:128] if dept else None,
+                "municipality": muni[:128],
+                "address": addr,
+                "primary_ciiu": ciiu[:32] if ciiu else None,
+                "macrosector": macrosector[:128] if macrosector else None,
+                "corporate_type": corp_type[:128] if corp_type else None,
+                "business_summary": summary,
+                "website_url": rec.get("website_url") or None,
+                "website_status": rec.get("website_status") or "UNVERIFIED",
+                "created_at": now,
+                "updated_at": now,
+            }
+
+        prepared_rows = list(prepared_by_id.values())
+        if not prepared_rows:
+            return 0
+
+        from sqlalchemy import case
+        is_sqlite = self.database_url.startswith("sqlite")
+        if is_sqlite:
+            from sqlalchemy.dialects.sqlite import insert as dialect_insert
+        else:
+            from sqlalchemy.dialects.postgresql import insert as dialect_insert
+
+        chunk_size = 500 if is_sqlite else 1500
         upserted = 0
-
         with self._get_session() as session:
-            for rec in records:
-                raw_tid = str(rec.get("tax_id") or rec.get("nit") or rec.get("rnc") or rec.get("ruc") or "").strip()
-                clean_tid = _re.sub(r"\D", "", raw_tid) or raw_tid
-                if not clean_tid:
-                    continue
-                legal_name = str(rec.get("legal_name") or rec.get("company_name") or "").strip()
-                if not legal_name:
-                    continue
-
-                company_id = f"{c_code}_{clean_tid}"
-                clean_name = _re.sub(r"\s+", " ", legal_name.lower()).strip()
-                trade_name = str(rec.get("trade_name") or "").strip() or None
-                muni = str(rec.get("municipality") or rec.get("city") or "Nacional").strip()
-                dept = str(rec.get("department") or rec.get("province") or "").strip() or None
-                addr = str(rec.get("address") or "").strip() or None
-                ciiu = str(rec.get("primary_ciiu") or rec.get("ciiu_code") or "").strip() or None
-                macrosector = str(rec.get("macrosector") or rec.get("sector") or "").strip() or None
-                summary = str(rec.get("business_summary") or "").strip() or None
-                corp_type = str(rec.get("corporate_type") or "").strip() or None
-
-                existing = session.get(CompanyModel, company_id)
-                if existing is not None:
-                    if not existing.trade_name and trade_name:
-                        existing.trade_name = trade_name
-                    if not existing.primary_ciiu and ciiu:
-                        existing.primary_ciiu = ciiu
-                    if not existing.business_summary and summary:
-                        existing.business_summary = summary
-                    if not existing.macrosector and macrosector:
-                        existing.macrosector = macrosector
-                    if not existing.address and addr:
-                        existing.address = addr
-                    if (not existing.municipality or existing.municipality.lower() == "nacional") and muni and muni.lower() != "nacional":
-                        existing.municipality = muni
-                    existing.updated_at = now
-                else:
-                    session.add(
-                        CompanyModel(
-                            company_id=company_id,
-                            tax_id=clean_tid,
-                            country=c_code,
-                            legal_name=legal_name[:255],
-                            clean_name=clean_name[:255],
-                            trade_name=trade_name[:255] if trade_name else None,
-                            department=dept[:128] if dept else None,
-                            municipality=muni[:128],
-                            address=addr,
-                            primary_ciiu=ciiu[:32] if ciiu else None,
-                            macrosector=macrosector[:128] if macrosector else None,
-                            corporate_type=corp_type[:128] if corp_type else None,
-                            business_summary=summary,
-                            website_url=rec.get("website_url") or None,
-                            website_status=rec.get("website_status") or "UNVERIFIED",
-                            created_at=now,
-                            updated_at=now,
-                        )
-                    )
-                upserted += 1
+            for start in range(0, len(prepared_rows), chunk_size):
+                chunk = prepared_rows[start : start + chunk_size]
+                stmt = dialect_insert(CompanyModel).values(chunk)
+                excluded = stmt.excluded
+                upsert_stmt = stmt.on_conflict_do_update(
+                    index_elements=["company_id"],
+                    set_={
+                        "trade_name": func.coalesce(CompanyModel.trade_name, excluded.trade_name),
+                        "primary_ciiu": func.coalesce(CompanyModel.primary_ciiu, excluded.primary_ciiu),
+                        "business_summary": func.coalesce(CompanyModel.business_summary, excluded.business_summary),
+                        "macrosector": func.coalesce(CompanyModel.macrosector, excluded.macrosector),
+                        "address": func.coalesce(CompanyModel.address, excluded.address),
+                        "department": func.coalesce(CompanyModel.department, excluded.department),
+                        "municipality": case(
+                            (
+                                or_(
+                                    CompanyModel.municipality.is_(None),
+                                    func.lower(CompanyModel.municipality) == "nacional",
+                                ),
+                                excluded.municipality,
+                            ),
+                            else_=CompanyModel.municipality,
+                        ),
+                        "website_url": func.coalesce(CompanyModel.website_url, excluded.website_url),
+                        "updated_at": now,
+                    },
+                )
+                session.execute(upsert_stmt)
+                upserted += len(chunk)
             session.commit()
         return upserted
 

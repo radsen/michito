@@ -112,19 +112,40 @@ def parse_dgii_rnc_lines(
     return records
 
 
+def _download_bytes_with_retries(url: str, attempts: int = 3, timeout: int = 120) -> bytes:
+    """Downloads large official open-data ZIP/CSV archives with retry on IncompleteRead/reset."""
+    last_err: Optional[Exception] = None
+    for attempt in range(1, attempts + 1):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "MichitoB2BIntelligence/1.0"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                chunks: List[bytes] = []
+                while True:
+                    block = resp.read(256 * 1024)
+                    if not block:
+                        break
+                    chunks.append(block)
+                return b"".join(chunks)
+        except Exception as err:
+            last_err = err
+            logger.warning(f"Download attempt {attempt}/{attempts} failed ({type(err).__name__}: {err}). Retrying...")
+            if attempt < attempts:
+                time.sleep(2.0 * attempt)
+    raise RuntimeError(f"Failed to download {url} after {attempts} attempts: {last_err}")
+
+
 def ingest_dgii_rnc_zip(
     db_adapter: SqlOrderAdapter,
     source_path_or_url: str = DGII_RNC_ZIP_URL,
     limit: Optional[int] = 50000,
-    batch_size: int = 1000,
+    batch_size: int = 3000,
 ) -> Dict[str, Any]:
-    """Downloads (or reads locally) official DGII_RNC.zip and upserts active DR companies into Lakehouse."""
+    """Downloads (or reads locally) official DGII_RNC.zip and bulk-upserts active DR companies into Lakehouse."""
     t0 = time.time()
     if source_path_or_url.startswith(("http://", "https://")):
         logger.info(f"Downloading official DGII RNC catalog from {source_path_or_url}...")
-        req = urllib.request.Request(source_path_or_url, headers={"User-Agent": "MichitoB2BIntelligence/1.0"})
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            raw_bytes = resp.read()
+        raw_bytes = _download_bytes_with_retries(source_path_or_url, attempts=3, timeout=120)
+        logger.info(f"Downloaded {len(raw_bytes) / (1024 * 1024):.1f} MB in {round(time.time() - t0, 1)}s.")
         zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
     else:
         zf = zipfile.ZipFile(source_path_or_url, "r")
@@ -139,8 +160,11 @@ def ingest_dgii_rnc_zip(
         text_stream = io.TextIOWrapper(fh, encoding="latin-1", errors="replace")
         parsed = parse_dgii_rnc_lines(text_stream, corporate_only=True, limit=limit)
         total_parsed = len(parsed)
+        logger.info(f"[DGII 🇩🇴] Parsed {total_parsed} active corporations. Starting bulk PostgreSQL upsert...")
         for i in range(0, len(parsed), batch_size):
             total_upserted += db_adapter.upsert_registry_companies(parsed[i : i + batch_size], country="DO")
+            if total_upserted % 30000 < batch_size or total_upserted == total_parsed:
+                logger.info(f"[DGII 🇩🇴] Bulk upsert progress: {total_upserted}/{total_parsed} ({round(time.time() - t0, 1)}s)")
 
     elapsed = round(time.time() - t0, 2)
     logger.info(f"[DGII 🇩🇴] Parsed {total_parsed} active corporations, upserted {total_upserted} in {elapsed}s.")
