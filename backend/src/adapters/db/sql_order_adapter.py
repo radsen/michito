@@ -645,10 +645,11 @@ class SqlOrderAdapter:
                         content_clauses.append(LeadModel.sector_macro.ilike(f"%{kw}%"))
                     conditions.append(or_(*content_clauses))
 
-            stmt = select(func.count(LeadModel.id)).where(and_(*conditions))
             try:
-                return session.scalar(stmt) or 0
-            except Exception:
+                stmt = select(func.count(LeadModel.lead_id)).where(and_(*conditions))
+                return int(session.scalar(stmt) or 0)
+            except Exception as err:
+                logger.warning(f"count_cached_fresh_leads failed: {err}")
                 return 0
 
     def get_cached_fresh_leads(

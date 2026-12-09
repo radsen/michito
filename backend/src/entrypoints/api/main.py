@@ -557,8 +557,14 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
     is_procurement = directionality in ("client_to_vendors", "procurement", "sourcing")
     modality_label = "Homologación de Proveedores (RFQ)" if is_procurement else "Prospección Comercial (Clientes)"
 
-    # Fast probe queries
-    # Country-agnostic depth probing: query Lakehouse + active country's statutory adapters.
+    # Detect whether the buyer's prompt itself asks for nationwide coverage BEFORE querying adapters
+    from src.application.services.location_taxonomy_service import is_national_scope_request
+    prompt_is_national = is_national_scope_request(city=target_city, text=clean_prompt)
+    if prompt_is_national:
+        target_city = "Nacional"
+
+    # Country-agnostic depth probing: query Lakehouse + active country's statutory adapters
+    # concurrently under a strict 5.5s wall-clock budget so Step 1 never times out for real users.
     # NEVER fabricate synthetic placeholder counts (e.g. 35/200/28) when actual counts are 0.
     local_sample = 0
     national_sample = 0
@@ -566,20 +572,6 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
     sql_nat = 0
     if sql_adapter:
         try:
-            sql_local = max(
-                sql_adapter.count_cached_fresh_leads(
-                    city=target_city,
-                    country=target_country,
-                    ciiu_codes=ciiu_codes,
-                    keywords=keywords,
-                ),
-                sql_adapter.count_lakehouse_companies(
-                    country=target_country,
-                    city=target_city,
-                    ciiu_codes=ciiu_codes,
-                    keywords=keywords,
-                ) if hasattr(sql_adapter, "count_lakehouse_companies") else 0,
-            )
             sql_nat = max(
                 sql_adapter.count_cached_fresh_leads(
                     city="Nacional",
@@ -594,54 +586,98 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
                     keywords=keywords,
                 ) if hasattr(sql_adapter, "count_lakehouse_companies") else 0,
             )
+            if prompt_is_national:
+                sql_local = sql_nat
+            else:
+                sql_local = max(
+                    sql_adapter.count_cached_fresh_leads(
+                        city=target_city,
+                        country=target_country,
+                        ciiu_codes=ciiu_codes,
+                        keywords=keywords,
+                    ),
+                    sql_adapter.count_lakehouse_companies(
+                        country=target_country,
+                        city=target_city,
+                        ciiu_codes=ciiu_codes,
+                        keywords=keywords,
+                    ) if hasattr(sql_adapter, "count_lakehouse_companies") else 0,
+                )
         except Exception as sql_err:
             logger.warning(f"Lakehouse depth count failed for {target_country}: {sql_err}")
 
     adapter_local = 0
     adapter_nat = 0
     try:
+        from concurrent.futures import ThreadPoolExecutor, wait
+
+        probe_tasks: List[tuple] = []
         if target_country == "CO":
             from src.adapters.registries.colombia.supersociedades_soda_adapter import SupersociedadesSodaAdapter
             from src.adapters.registries.colombia.secop_harvester_adapter import SecopHarvesterAdapter
             from src.adapters.registries.colombia.rues_soda_adapter import RuesSodaAdapter
 
-            soda_adapter = SupersociedadesSodaAdapter()
-            secop_adapter = SecopHarvesterAdapter()
-            rues_adapter = RuesSodaAdapter()
-            adapter_local = max(
-                soda_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
-                secop_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
-                rues_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords),
-            )
-            adapter_nat = max(
-                soda_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
-                secop_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
-                rues_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords),
-            )
+            soda_adapter = SupersociedadesSodaAdapter(timeout=5)
+            secop_adapter = SecopHarvesterAdapter(timeout=5)
+            rues_adapter = RuesSodaAdapter(timeout=5)
+            adapters_co = [soda_adapter, secop_adapter, rues_adapter]
+            for ad in adapters_co:
+                probe_tasks.append(("nat", ad, "Nacional"))
+                if not prompt_is_national:
+                    probe_tasks.append(("local", ad, target_city))
         elif target_country == "DO":
             from src.adapters.registries.dominican_republic.dgcp_dr_adapter import DgcpDrAdapter
 
-            dgcp_adapter = DgcpDrAdapter()
-            adapter_local = dgcp_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords)
-            adapter_nat = dgcp_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords)
+            dgcp_adapter = DgcpDrAdapter(timeout=5)
+            probe_tasks.append(("nat", dgcp_adapter, "Nacional"))
+            if not prompt_is_national:
+                probe_tasks.append(("local", dgcp_adapter, target_city))
         elif target_country == "EC":
             from src.adapters.registries.ecuador.sercop_ecuador_adapter import SercopEcuadorAdapter
 
-            sercop_adapter = SercopEcuadorAdapter()
-            adapter_local = sercop_adapter.count_candidates(city=target_city, ciiu_codes=ciiu_codes, include_keywords=keywords)
-            adapter_nat = sercop_adapter.count_candidates(city="Nacional", ciiu_codes=ciiu_codes, include_keywords=keywords)
+            sercop_adapter = SercopEcuadorAdapter(timeout=5)
+            probe_tasks.append(("nat", sercop_adapter, "Nacional"))
+            if not prompt_is_national:
+                probe_tasks.append(("local", sercop_adapter, target_city))
+
+        if probe_tasks:
+            executor = ThreadPoolExecutor(max_workers=min(len(probe_tasks), 6))
+            try:
+                future_map = {
+                    executor.submit(
+                        ad.count_candidates,
+                        city=probe_city,
+                        ciiu_codes=ciiu_codes,
+                        include_keywords=keywords,
+                    ): scope_tag
+                    for scope_tag, ad, probe_city in probe_tasks
+                }
+                done_futs, not_done_futs = wait(future_map.keys(), timeout=5.5)
+                if not_done_futs:
+                    logger.info(
+                        f"[ProbeDepth] {len(not_done_futs)}/{len(future_map)} statutory count probe(s) exceeded 5.5s "
+                        f"budget for {target_country}; returning available counts without blocking buyer."
+                    )
+                for fut in done_futs:
+                    scope_tag = future_map[fut]
+                    try:
+                        cnt = int(fut.result() or 0)
+                        if scope_tag == "nat":
+                            adapter_nat = max(adapter_nat, cnt)
+                        else:
+                            adapter_local = max(adapter_local, cnt)
+                    except Exception as fut_err:
+                        logger.warning(f"Statutory depth count task failed for {target_country}: {fut_err}")
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+            if prompt_is_national:
+                adapter_local = adapter_nat
     except Exception as err:
         logger.warning(f"Statutory probe depth encountered error for {target_country}: {err}")
 
     local_sample = max(adapter_local, sql_local)
     national_sample = max(adapter_nat, sql_nat, local_sample)
-
-    # Detect whether the buyer's prompt itself asks for nationwide coverage
-    from src.application.services.location_taxonomy_service import is_national_scope_request
-    prompt_is_national = is_national_scope_request(city=target_city, text=clean_prompt)
     effective_sample = national_sample if prompt_is_national else local_sample
-    if prompt_is_national:
-        target_city = "Nacional"
 
     is_limited = effective_sample < 100
     if effective_sample == 0:
@@ -653,10 +689,16 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
         )
     elif effective_sample < 35:
         recommended_max = 50 if prompt_is_national else 25
-        advice = (
-            f"Encontramos aproximadamente {effective_sample} empresas activas en {target_city}. "
-            f"Para pedidos de mayor volumen, te recomendamos seleccionar Cobertura Nacional."
-        )
+        if prompt_is_national:
+            advice = (
+                f"Encontramos aproximadamente {effective_sample} empresas activas a nivel nacional ({target_country}) "
+                f"en registros públicos. Michito auditará fuentes complementarias y solo te cobrará por cuentas verificadas."
+            )
+        else:
+            advice = (
+                f"Encontramos aproximadamente {effective_sample} empresas activas en {target_city}. "
+                f"Para pedidos de mayor volumen, te recomendamos seleccionar Cobertura Nacional."
+            )
     elif effective_sample < 100:
         recommended_max = 100 if prompt_is_national else 50
         advice = f"El mercado en {target_city} cuenta con ~{effective_sample} empresas verificadas. Cuota recomendada: 25 a {recommended_max} leads."
@@ -672,7 +714,7 @@ def probe_prospecting_depth(payload: ProbeDepthRequest, request: Request):
         "status": "success",
         "target_city": target_city,
         "country": target_country,
-        "sample_size": local_sample,
+        "sample_size": effective_sample,
         "national_sample_size": national_sample,
         "recommended_max": recommended_max,
         "is_sample_limited": is_limited,

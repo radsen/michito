@@ -29,9 +29,12 @@ QUERY_STOP_WORDS = {
     # Imperative / Intent request verbs
     "dame", "dar", "deme", "busca", "buscar", "busco", "buscamos", "consigue",
     "conseguir", "consigan", "necesito", "necesitamos", "quiero", "queremos",
-    "solicito", "solicitar", "solicitamos", "pasa", "pasar", "envia", "enviar",
-    "obten", "obtener", "obtenga", "trae", "traer", "recomienda", "generar",
-    "genera", "crear", "arma", "entregar",
+    "deseo", "deseamos", "solicito", "solicitar", "solicitamos", "pasa", "pasar",
+    "envia", "enviar", "obten", "obtener", "obtenga", "trae", "traer",
+    "recomienda", "generar", "genera", "crear", "arma", "entregar",
+    "puede", "pueden", "pueda", "puedan", "estar", "esten", "estén",
+    "autorizado", "autorizados", "autorizada", "autorizadas",
+    "pais", "país", "cualquier", "parte", "nacional", "productos", "producto",
     # Entity & dataset meta-words
     "empresas", "empresa", "prospectos", "prospecto", "clientes", "cliente",
     "proveedores", "proveedor", "cuentas", "cuenta", "leads", "lead",

@@ -333,3 +333,61 @@ def test_job_runner_preserves_pending_hitl_and_does_not_steal_atomic_lock(isolat
     assert final_ord is not None
     assert final_ord["status"] == "pending_hitl_review"
     assert final_ord["deliverables_ready"] is False
+
+
+def test_probe_depth_does_not_block_on_slow_adapter_and_purges_stopwords(isolated_env):
+    """
+    Verifies that a slow/hung statutory count probe (e.g. RUES SODA taking >10s)
+    never blocks POST /api/v1/prospecting/probe-depth past its 5.5s budget,
+    and conversational words ('deseo', 'pueden', 'estar') are purged from keywords.
+    """
+    import time as _time
+    client, adapter, _ = isolated_env
+
+    # Seed 4 national DR companies to test clean national advice copy
+    adapter.upsert_registry_companies(
+        [
+            {"tax_id": f"13100000{i}", "legal_name": f"Lockers Caribe {i} SRL", "municipality": "Nacional", "business_summary": "Venta de lockers"}
+            for i in range(1, 5)
+        ],
+        country="DO",
+    )
+
+    r_do = client.post(
+        "/api/v1/prospecting/probe-depth",
+        json={
+            "prompt": "Deseo 100 proveedores que puedan estar en cualquier parte de la republica dominicana vendiendo lockers",
+            "city": "Santo Domingo",
+            "country": "DO",
+        },
+    )
+    assert r_do.status_code == 200
+    d_do = r_do.json()
+    assert d_do["target_city"] == "Nacional"
+    assert d_do["sample_size"] == 4
+    assert "seleccionar Cobertura Nacional" not in d_do["advice_message"]
+    kws_lower = [k.lower() for k in d_do["keywords"]]
+    for noise in ("deseo", "pueden", "puedan", "estar"):
+        assert noise not in kws_lower
+
+    # Simulate RUES hanging for 12s while SECOP returns 18 immediately -> total latency < 7s
+    def slow_rues(*args, **kwargs):
+        _time.sleep(12)
+        return 999
+
+    t0 = _time.time()
+    with patch("src.adapters.registries.colombia.rues_soda_adapter.RuesSodaAdapter.count_candidates", side_effect=slow_rues), \
+         patch("src.adapters.registries.colombia.secop_harvester_adapter.SecopHarvesterAdapter.count_candidates", return_value=18), \
+         patch("src.adapters.registries.colombia.supersociedades_soda_adapter.SupersociedadesSodaAdapter.count_candidates", return_value=12):
+        r_co = client.post(
+            "/api/v1/prospecting/probe-depth",
+            json={
+                "prompt": "Necesito proveedores autorizados de productos Logitech camaras videoconferencia en Medellin",
+                "city": "Medellín",
+                "country": "CO",
+            },
+        )
+    elapsed = _time.time() - t0
+    assert r_co.status_code == 200
+    assert elapsed < 7.5
+    assert r_co.json()["sample_size"] == 18
