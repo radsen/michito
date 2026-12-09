@@ -30,7 +30,24 @@ PARKING_SIGNATURES = [
     r"site under development",
     r"apache2 ubuntu default page",
     r"welcome to nginx",
+    r"casino online",
+    r"apuestas deportivas",
+    r"free spins",
+    r"slot games",
+    r"bahis",
 ]
+
+NON_CORPORATE_DOMAINS = {
+    "gmail.com", "hotmail.com", "outlook.com", "live.com", "yahoo.com", "yahoo.es",
+    "icloud.com", "msn.com", "protonmail.com", "proton.me", "aol.com", "zoho.com",
+    "facebook.com", "instagram.com", "twitter.com", "x.com", "tiktok.com", "youtube.com",
+    "linktr.ee", "blogspot.com", "wordpress.com", "wixsite.com", "google.com",
+}
+
+HIJACKED_DOMAIN_PATTERNS = re.compile(
+    r"(?:casino|poker|slot|gambl|bahis|padisah|bet\d+|apuesta|porn|xxx|escort|viagra|cialis)",
+    re.IGNORECASE,
+)
 
 
 class WebsiteAuditor:
@@ -273,21 +290,54 @@ class WebsiteAuditor:
 
         return contacts
 
+    @staticmethod
+    def _extract_registrable_label(domain: str) -> Tuple[str, str]:
+        """
+        Extracts (root_domain, registrable_sld_label) safely handling subdomains like
+        `m.padisahbet124.com` and multi-part country TLDs like `empresa.com.co`.
+        """
+        host = (domain or "").split(":")[0].strip().lower().lstrip(".")
+        parts = [p for p in host.split(".") if p]
+        if len(parts) < 2:
+            return host, host
+        two_part_tlds = {"com.co", "org.co", "net.co", "gov.co", "edu.co", "com.do", "org.do", "gob.do", "com.ec", "org.ec", "gob.ec", "com.mx", "com.pe", "com.br", "co.uk"}
+        if len(parts) >= 3 and f"{parts[-2]}.{parts[-1]}" in two_part_tlds:
+            return ".".join(parts[-3:]), parts[-3]
+        return ".".join(parts[-2:]), parts[-2]
+
+    @classmethod
+    def is_disallowed_domain(cls, domain: str) -> Optional[str]:
+        """Returns rejection reason if domain is a free webmail, social, or hijacked spam/betting host."""
+        root_domain, sld = cls._extract_registrable_label(domain)
+        if not root_domain:
+            return "Dominio inválido"
+        if root_domain in NON_CORPORATE_DOMAINS:
+            return f"Dominio no corporativo ({root_domain})"
+        if HIJACKED_DOMAIN_PATTERNS.search(root_domain) or HIJACKED_DOMAIN_PATTERNS.search(sld):
+            return f"Dominio comprometido o sospechoso ({root_domain})"
+        return None
+
     def check_domain_alignment(self, domain: str, company_name: str) -> bool:
         """
-        Heuristic check: ensures the domain name isn't an obviously unrelated third party
-        (e.g., prevents Robotic International being assigned archivosdelestado.com).
+        Heuristic check: ensures the domain name isn't a free webmail host, hijacked gambling
+        redirect (e.g. m.padisahbet124.com), or an obviously unrelated third party.
         """
+        if self.is_disallowed_domain(domain):
+            return False
+
+        _, sld = self._extract_registrable_label(domain)
         clean_company = re.sub(r"[^a-zA-Z0-9]", "", company_name.lower())
-        clean_domain = re.sub(r"[^a-zA-Z0-9]", "", domain.split(".")[0].lower())
+        clean_domain = re.sub(r"[^a-zA-Z0-9]", "", sld.lower())
+        if len(clean_domain) < 3:
+            return False
 
         # Common company name abbreviations & words
         words = [w for w in re.split(r"\W+", company_name.lower()) if len(w) >= 3 and w not in ("sas", "ltda", "colombia", "internacional", "grupo")]
         
-        # If any significant word from company name is in domain, or domain in company
-        if any(w in clean_domain for w in words):
+        # If any significant word (or 5-char root stem for plurals like 'micros'->'microcore') is in domain
+        if any(w in clean_domain or (len(w) >= 6 and w[:5] in clean_domain) for w in words):
             return True
-        if clean_domain in clean_company:
+        if len(clean_domain) >= 4 and clean_domain in clean_company:
             return True
         # If domain acronym matches
         acronym = "".join(w[0] for w in words if w)

@@ -151,7 +151,7 @@ def test_semantic_classification_service_gemini_fallback():
         assert results[0]["ciiu_source"] == "gemini_flash"
         assert results[0]["ciiu_confidence"] == 0.92
         assert "ciiu_token_usage" in results[0]
-        assert results[0]["ciiu_token_usage"]["model"] == "gemini-2.5-flash"
+        assert results[0]["ciiu_token_usage"]["model"] == "gemini-3-flash-preview"
         assert results[0]["ciiu_token_usage"]["cost_cop"] > 0
 
 

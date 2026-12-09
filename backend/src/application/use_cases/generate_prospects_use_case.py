@@ -1606,10 +1606,20 @@ class GenerateProspectsUseCase:
                         candidate_domain = email.split("@")[1].strip().lower()
                         candidate_url = f"https://www.{candidate_domain}"
 
+                    # Strip any disallowed free-webmail or hijacked betting domain even if previously cached
+                    if candidate_url:
+                        _cand_host = re.sub(r"^https?://", "", candidate_url.strip(), flags=re.IGNORECASE).split("/")[0]
+                        _disallowed_reason = WebsiteAuditor.is_disallowed_domain(_cand_host)
+                        if isinstance(_disallowed_reason, str) and _disallowed_reason:
+                            candidate_url = ""
+                            item["website"] = ""
+                            item["website_url"] = ""
+                            item["website_audit_status"] = "DISALLOWED_DOMAIN"
+
                     if tier == 1:
-                        is_active_web = True
-                        audited_url = candidate_url or f"https://{email.split('@')[1].strip()}"
-                        audit_note = "Validado por Dominio Corporativo & MX"
+                        is_active_web = bool(candidate_url or is_corporate_domain)
+                        audited_url = candidate_url or (f"https://{email.split('@')[1].strip()}" if is_corporate_domain and "@" in email else "No Disponible / Presencia Digital No Indexada")
+                        audit_note = "Validado por Dominio Corporativo & MX" if is_active_web else "Sin portal web corporativo"
                     elif item.get("website_audit_status") == "ONLINE_ACTIVE_HTTP200" and candidate_url:
                         is_active_web, audited_url, audit_note = True, candidate_url, "Sitio Web Auditado y Activo HTTP 200"
                     else:

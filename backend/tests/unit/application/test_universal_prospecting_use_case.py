@@ -28,9 +28,10 @@ class MockHarvester:
 
     def fetch_candidates(self, city: str, limit: int, **kwargs) -> List[Dict[str, Any]]:
         results = []
+        prefix_seed = (sum(ord(ch) for ch in self.prefix) % 89) + 10
         for i in range(1, limit + 1):
             results.append({
-                "nit": f"900{i:05d}-1",
+                "nit": f"9{prefix_seed}{i:05d}-1",
                 "company_name": f"{self.prefix} {city} {i} S.A.S.",
                 "city": city,
                 "department": "Territorio Test",

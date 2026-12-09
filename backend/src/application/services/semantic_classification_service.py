@@ -193,7 +193,7 @@ class SemanticClassificationService:
             },
         }
 
-        models = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest"]
+        models = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
         usage_data: Dict[str, Any] = {}
         chosen_model: Optional[str] = None
         parsed_classifications: Dict[int, Tuple[str, str, float]] = {}
@@ -202,8 +202,8 @@ class SemanticClassificationService:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
             model_body = dict(prompt_body)
             gen_cfg = dict(prompt_body["generationConfig"])
-            if model_name == "gemini-2.5-flash":
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            if model_name.startswith("gemini-3"):
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
             model_body["generationConfig"] = gen_cfg
             try:
                 with httpx.Client(timeout=6.0) as client:

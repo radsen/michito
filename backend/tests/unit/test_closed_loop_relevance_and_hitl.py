@@ -628,8 +628,41 @@ def test_gemini_25_flash_disables_thinking_budget_for_fast_json(monkeypatch):
 
     assert len(captured_payloads) == 3
     for url, payload in captured_payloads:
-        assert "gemini-2.5-flash" in url
-        assert payload["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+        assert "gemini-3-flash-preview" in url
+        assert payload["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+
+
+def test_website_auditor_and_reviewer_block_webmail_gambling_and_ministries():
+    auditor = WebsiteAuditor(timeout=1.0)
+    # 1. Must block free webmail & hijacked 1-letter subdomain gambling redirects
+    assert auditor.check_domain_alignment("gmail.com", "Ministerio de Ciencia") is False
+    assert auditor.check_domain_alignment("hotmail.com", "Emsitel SAS") is False
+    assert auditor.check_domain_alignment("m.padisahbet124.com", "Emsitel S.A.S.") is False
+    # 2. Must keep legitimate aligned corporate domains (including .com.co)
+    assert auditor.check_domain_alignment("cecoltec.com", "Centro Colombiano de Tecnologia SAS Cecoltec SAS") is True
+    assert auditor.check_domain_alignment("microcore.com.co", "Micros Compatibilidad Redes SAS") is True
+
+    # 3. RelevanceReviewerService deterministically rejects ministries, museums, and betting sites in client_to_vendors mode
+    rr = RelevanceReviewerService(api_key="")
+    res = rr.review_batch(
+        candidates=[
+            {"nit": "80414036", "company_name": "Ministerio de Ciencia, Tecnología e Innovación", "website_url": "https://minciencias.gov.co", "ciiu_code": "4651"},
+            {"nit": "830040745", "company_name": "CORPORACIÓN MALOKA DE CIENCIA, TECNOLOGÍA E INNOVACIÓN", "website_url": "https://maloka.org", "ciiu_code": "4651"},
+            {"nit": "807008068", "company_name": "Emsitel S.A.S.", "website_url": "https://m.padisahbet124.com/", "ciiu_code": "4651"},
+            {"nit": "830035316", "company_name": "Cecoltec SAS", "website_url": "https://cecoltec.com/", "site_title": "Cecoltec - Equipos Logitech y Videoconferencia", "ciiu_code": "4651"},
+        ],
+        query="Proveedores autorizados de productos Logitech y camaras de videoconferencia en Colombia",
+        directionality="client_to_vendors",
+        target_ciiu_codes=["4651"],
+        keywords_include=["logitech", "videoconferencia"],
+        reviewer_rubric={"must_be": ["logitech", "videoconferencia"], "must_not_be": ["petroleo"]},
+    )
+    accepted_names = [c["company_name"] for c in res["accepted"]]
+    rejected_names = [c["company_name"] for c in res["rejected"]]
+    assert accepted_names == ["Cecoltec SAS"]
+    assert "Ministerio de Ciencia, Tecnología e Innovación" in rejected_names
+    assert "CORPORACIÓN MALOKA DE CIENCIA, TECNOLOGÍA E INNOVACIÓN" in rejected_names
+    assert "Emsitel S.A.S." in rejected_names
 
 
 def test_generate_prospects_preloads_and_auto_persists_cross_order_exclusions(isolated_db, tmp_path):

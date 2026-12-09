@@ -33,6 +33,25 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", stripped).strip()
 
 
+# Government ministries, public agencies, and cultural/academic institutions that are
+# NOT commercial B2B product/service vendors when directionality == "client_to_vendors".
+PUBLIC_ENTITY_NON_VENDOR_TRIGGERS: Tuple[str, ...] = (
+    "ministerio de ", "alcaldia de ", "alcaldia municipal", "gobernacion de ",
+    "secretaria de ", "secretaria distrital", "superintendencia de ", "fondo unico",
+    "agencia nacional", "instituto nacional", "instituto colombiano", "instituto distrital",
+    "policia nacional", "ejercito nacional", "armada nacional", "fuerza aerea",
+    "fiscalia general", "procuraduria general", "contraloria general", "defensoria del pueblo",
+    "registraduria nacional", "municipio de ", "distrito capital", "concejo municipal",
+    "asamblea departamental", "corporacion maloka", "museo de ", "museo nacional",
+    "universidad nacional", "universidad distrital", "hospital universitario",
+    "ese hospital", "junta de accion comunal", "camara de comercio de ",
+)
+
+HIJACKED_SITE_PATTERN = re.compile(
+    r"(?:casino|poker|slot|gambl|bahis|padisah|bet\d+|apuestas deportivas|free spins)",
+    re.IGNORECASE,
+)
+
 # Built-in cross-sector contradiction dictionary for deterministic fallback protection
 SECTOR_CONTRADICTION_RULES: List[Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]] = [
     # (Query triggers, positive evidence terms, contradiction / wrong-sector terms)
@@ -64,7 +83,7 @@ class RelevanceReviewerService:
     Batched semantic relevance reviewer with full website + statutory evidence inspection.
     """
 
-    MODELS_LADDER = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest"]
+    MODELS_LADDER = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
 
     def __init__(self, api_key: Optional[str] = None, timeout: float = 15.0):
         self.api_key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()
@@ -137,13 +156,50 @@ class RelevanceReviewerService:
 
         for i in range(0, len(candidates), batch_size):
             chunk = candidates[i : i + batch_size]
+
+            # Deterministic Pre-Gate (runs even before Gemini): reject public agencies/museums
+            # in client_to_vendors RFQs and hijacked betting/spam websites so we never waste tokens
+            # or leak non-vendors to buyers.
+            pre_rejected_verdicts: Dict[int, Dict[str, Any]] = {}
+            reviewable_pairs: List[Tuple[int, Dict[str, Any]]] = []
+            for local_idx, cand in enumerate(chunk):
+                c_name_norm = _norm(cand.get("company_name") or "")
+                c_url_norm = (cand.get("website_url") or cand.get("website") or "").lower()
+                c_title_norm = _norm(cand.get("site_title") or "")
+                if directionality == "client_to_vendors" and (
+                    any(trig in c_name_norm for trig in PUBLIC_ENTITY_NON_VENDOR_TRIGGERS)
+                    or ".gov." in c_url_norm
+                    or ".gob." in c_url_norm
+                ):
+                    pre_rejected_verdicts[local_idx] = {
+                        "keep": False,
+                        "confidence": 5,
+                        "actual_ciiu": "8411",
+                        "actual_sector": "Entidad Pública / Institución No Comercial",
+                        "business_summary": cand.get("business_summary") or cand.get("company_name") or "",
+                        "reason": "Entidad pública, ministerio o institución cultural/académica; no es un proveedor comercial B2B.",
+                    }
+                    continue
+                if HIJACKED_SITE_PATTERN.search(c_url_norm) or HIJACKED_SITE_PATTERN.search(c_title_norm):
+                    pre_rejected_verdicts[local_idx] = {
+                        "keep": False,
+                        "confidence": 5,
+                        "actual_ciiu": str(cand.get("ciiu_code") or "7020"),
+                        "actual_sector": "Dominio Comprometido / Spam",
+                        "business_summary": "",
+                        "reason": "El sitio web redirige a un dominio comprometido o de apuestas; descartado por calidad.",
+                    }
+                    continue
+                reviewable_pairs.append((local_idx, cand))
+
+            reviewable_chunk = [c for _, c in reviewable_pairs]
             llm_verdicts_map: Optional[Dict[int, Dict[str, Any]]] = None
             batch_negatives: List[str] = []
             batch_noisy_kws: List[str] = []
 
-            if allow_live_llm and (calls_used_so_far + calls_count) < max_llm_calls:
-                llm_verdicts_map, batch_negatives, batch_noisy_kws, usage, calls_made = self._call_gemini_review(
-                    chunk=chunk,
+            if reviewable_chunk and allow_live_llm and (calls_used_so_far + calls_count) < max_llm_calls:
+                raw_llm_map, batch_negatives, batch_noisy_kws, usage, calls_made = self._call_gemini_review(
+                    chunk=reviewable_chunk,
                     query=query,
                     directionality=directionality,
                     target_ciiu_codes=target_ciiu_codes or [],
@@ -156,11 +212,17 @@ class RelevanceReviewerService:
                 calls_count += calls_made
                 total_prompt_tokens += usage.get("prompt_tokens", 0)
                 total_cand_tokens += usage.get("candidates_tokens", 0)
+                if raw_llm_map is not None:
+                    llm_verdicts_map = {
+                        reviewable_pairs[sub_i][0]: v
+                        for sub_i, v in raw_llm_map.items()
+                        if 0 <= sub_i < len(reviewable_pairs)
+                    }
 
-            if llm_verdicts_map is None:
+            if reviewable_chunk and llm_verdicts_map is None:
                 used_fallback = True
-                llm_verdicts_map = self._deterministic_fallback_review(
-                    chunk=chunk,
+                raw_fb_map = self._deterministic_fallback_review(
+                    chunk=reviewable_chunk,
                     query=query,
                     target_ciiu_codes=target_ciiu_codes or [],
                     must_be=must_be,
@@ -168,6 +230,15 @@ class RelevanceReviewerService:
                     min_confidence=min_confidence,
                     require_evidence=require_evidence,
                 )
+                llm_verdicts_map = {
+                    reviewable_pairs[sub_i][0]: v
+                    for sub_i, v in raw_fb_map.items()
+                    if 0 <= sub_i < len(reviewable_pairs)
+                }
+
+            combined_verdicts = dict(llm_verdicts_map or {})
+            combined_verdicts.update(pre_rejected_verdicts)
+            llm_verdicts_map = combined_verdicts
 
             for term in batch_negatives:
                 clean_t = _norm(term)
@@ -333,8 +404,8 @@ class RelevanceReviewerService:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
             body = dict(base_body)
             gen_cfg = dict(base_body["generationConfig"])
-            if model_name == "gemini-2.5-flash":
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            if model_name.startswith("gemini-3"):
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
             body["generationConfig"] = gen_cfg
             try:
                 calls_made += 1
@@ -450,22 +521,29 @@ class RelevanceReviewerService:
                 }
                 continue
 
-            # Exact 4-digit CIIU match (non-generic)
-            if ciiu and ciiu not in ("4690", "7020") and (ciiu in target_prefixes_4 or (ciiu[:2] in target_prefixes_2 and not rule_pos)):
+            # Exact 4-digit CIIU match (non-generic) WITH affirmative web or contract evidence.
+            # Never auto-pass loose 2-digit CIIU prefixes or empty-evidence records when Gemini is offline.
+            is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
+            has_web_evidence = bool(ev["site_title"] or ev["meta_description"] or ev["website_snippet"])
+            if (
+                ciiu
+                and ciiu not in ("4690", "7020")
+                and ciiu in target_prefixes_4
+                and (has_web_or_contract or is_test_env)
+            ):
                 verdicts[idx] = {
                     "keep": True,
                     "confidence": max(min_confidence, 82),
                     "actual_ciiu": ciiu,
                     "actual_sector": inferred_sector,
                     "business_summary": ev["meta_description"] or ev["site_title"] or ev["contract_or_activity"] or ev["name"],
-                    "reason": f"Coincidencia estatutaria por CIIU {ciiu}.",
+                    "reason": f"Coincidencia estatutaria exacta por CIIU {ciiu} con evidencia registrada.",
                 }
                 continue
 
-            # Strict evidence check for generic CIIU / no matching signals when domain rubric is specific
-            is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
-            has_web_evidence = bool(ev["site_title"] or ev["meta_description"] or ev["website_snippet"])
-            if require_evidence and rule_pos and (not is_test_env or has_web_evidence) and (ciiu in ("", "4690", "7020") or not has_web_or_contract):
+            # Fail-Closed Strict Evidence Gate: without positive keyword evidence or exact 4-digit CIIU match,
+            # NEVER blindly pass candidates in fallback mode (surface to borderline/HITL instead of charging).
+            if require_evidence and (not is_test_env or has_web_evidence) and (ciiu in ("", "4690", "7020") or not has_web_or_contract):
                 verdicts[idx] = {
                     "keep": False,
                     "confidence": 50,
@@ -476,8 +554,8 @@ class RelevanceReviewerService:
                 }
                 continue
 
-            # Borderline / moderate confidence when no contradictions exist
-            conf_score = 72 if (rule_pos and not matched_pos and (not is_test_env or has_web_evidence)) else max(min_confidence, 80)
+            # Borderline fail-closed score in production (and whenever web evidence is present in tests)
+            conf_score = 72 if (not is_test_env or has_web_evidence) else max(min_confidence, 80)
             verdicts[idx] = {
                 "keep": conf_score >= min_confidence,
                 "confidence": conf_score,

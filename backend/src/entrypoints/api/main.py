@@ -1295,7 +1295,8 @@ def get_prospecting_order(order_id: str):
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    # On-the-fly Self-Healing: If an unpaid order is stuck in 'processing' or 'queued' (>180s), auto-reset
+    # On-the-fly Self-Healing: If an unpaid order is stuck in 'processing' or 'queued' (>600s / 10m),
+    # matching Cloud Run Job's execution window, auto-recover without interrupting live 3-5m workers.
     order_status = (order.get("status") or "").lower()
     if order_status in ("processing", "queued"):
         payment_status = (order.get("payment", {}).get("status") or "").upper()
@@ -1315,7 +1316,7 @@ def get_prospecting_order(order_id: str):
                         if start_dt.tzinfo is None:
                             start_dt = start_dt.replace(tzinfo=timezone.utc)
                         age_sec = (datetime.now(timezone.utc) - start_dt).total_seconds()
-                        if age_sec > 180:
+                        if age_sec > 600:
                             is_stuck = True
                 except Exception:
                     is_stuck = True

@@ -797,7 +797,7 @@ class BriefParserService:
             },
         }
 
-        models_to_try = ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-flash-latest"]
+        models_to_try = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
         last_error = None
         usage_data = {}
         chosen_model = None
@@ -811,8 +811,8 @@ class BriefParserService:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
             body = dict(base_body)
             gen_cfg = dict(base_body["generationConfig"])
-            if model_name == "gemini-2.5-flash":
-                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            if model_name.startswith("gemini-3"):
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
             body["generationConfig"] = gen_cfg
             try:
                 with httpx.Client(timeout=min(4.5, remaining)) as client:
