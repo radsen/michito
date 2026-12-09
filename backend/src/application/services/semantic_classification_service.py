@@ -29,7 +29,12 @@ class SemanticClassificationService:
 
     def __init__(self, api_key: Optional[str] = None):
         self.isic_index = get_isic_index()
-        self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
+        is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
+        allow_env_llm = not is_test_env or os.getenv("ALLOW_LLM_IN_TESTS") == "1"
+        if api_key is not None:
+            self.api_key = api_key
+        else:
+            self.api_key = os.getenv("GEMINI_API_KEY", "") if allow_env_llm else ""
 
     def classify_company(
         self,

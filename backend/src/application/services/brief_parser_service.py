@@ -9,6 +9,7 @@ and seamless fallback between Gemini Flash and the local sub-millisecond BM25 IS
 import os
 import re
 import json
+import time
 import logging
 from typing import Dict, Any, List, Optional, Set, Tuple
 
@@ -248,7 +249,12 @@ class BriefParserService:
     """
 
     def __init__(self, gemini_api_key: Optional[str] = None, sql_adapter: Optional[Any] = None):
-        self.api_key = gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
+        is_test_env = os.getenv("PYTEST_CURRENT_TEST") is not None or os.getenv("TESTING") == "1"
+        allow_env_llm = not is_test_env or os.getenv("ALLOW_LLM_IN_TESTS") == "1"
+        if gemini_api_key is not None:
+            self.api_key = gemini_api_key
+        else:
+            self.api_key = os.environ.get("GEMINI_API_KEY", "") if allow_env_llm else ""
         self.sql_adapter = sql_adapter
         self.isic_index = get_isic_index()
 
@@ -795,8 +801,13 @@ class BriefParserService:
         last_error = None
         usage_data = {}
         chosen_model = None
+        deadline = time.monotonic() + 7.5
 
         for model_name in models_to_try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.5:
+                last_error = last_error or "Gemini parse wall-clock budget (7.5s) exceeded"
+                break
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={self.api_key}"
             body = dict(base_body)
             gen_cfg = dict(base_body["generationConfig"])
@@ -804,7 +815,7 @@ class BriefParserService:
                 gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
             body["generationConfig"] = gen_cfg
             try:
-                with httpx.Client(timeout=10.0) as client:
+                with httpx.Client(timeout=min(4.5, remaining)) as client:
                     resp = client.post(url, json=body)
                     resp.raise_for_status()
                     data = resp.json()
