@@ -226,3 +226,181 @@ def test_google_places_daily_cap_staging_log_prod_hitl_alert_and_human_override(
         assert res_approved[0]["company_name"] == "Muebles Metalicos RD"
 
     RuntimeSettingsService._instance = None
+
+
+def test_website_auditor_no_stale_contact_leak_and_no_date_as_ec_phone():
+    """
+    1. A failed/timed-out audit_and_extract() call MUST NEVER leak contacts from the
+       previously audited company.
+    2. 8-digit dates like 20250809 in HTML must NOT be misparsed as Ecuador landlines.
+    """
+    from src.adapters.verifiers.website_auditor import WebsiteAuditor
+
+    auditor = WebsiteAuditor(timeout=1.5)
+    html_a = (
+        "<html><head><title>Mobiliarios RD</title></head>"
+        "<body><p>Published 20250809. Email ventas@mobiliariosrd.com.do Tel +1 809 555 0199</p></body></html>"
+    )
+
+    class _FakeResp:
+        status = 200
+        def __init__(self, body: str, url: str):
+            self._body = body.encode("utf-8")
+            self._url = url
+        def geturl(self):
+            return self._url
+        def read(self, n=-1):
+            return self._body[:n] if n and n > 0 else self._body
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    def _side_effect(req, *args, **kwargs):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "mobiliariosrd.com.do" in url:
+            return _FakeResp(html_a, "https://mobiliariosrd.com.do/")
+        raise TimeoutError("The read operation timed out")
+
+    with patch("urllib.request.urlopen", side_effect=_side_effect):
+        ok1, _, _, ext1 = auditor.audit_and_extract("https://mobiliariosrd.com.do/", "Mobiliarios RD", trust_verified_url=True)
+        assert ok1 is True
+        assert "ventas@mobiliariosrd.com.do" in ext1["emails"]
+        assert "+1 809 555 0199" in ext1["phones"]
+        # 20250809 must NOT be misparsed as +593 2 025 0809
+        assert not any(p.startswith("+593") for p in ext1["phones"])
+
+        ok2, _, _, ext2 = auditor.audit_and_extract("https://timedout-vendor.com.do/", "Timed Out SRL", trust_verified_url=True)
+        assert ok2 is False
+        assert ext2["emails"] == []
+        assert ext2["phones"] == []
+        assert ext2["primary_email"] is None
+
+
+def test_google_places_candidate_bypasses_guessed_division_filter():
+    """
+    Commercial Google Places discoveries without a verified statutory CIIU must NOT be
+    killed by guessed-CIIU allowed_divisions pruning before Gemini 3 Flash audits their
+    live website content.
+    """
+    from unittest.mock import MagicMock
+    from src.application.use_cases.generate_prospects_use_case import GenerateProspectsUseCase
+    from src.domain.entities.universal_prospecting_request import (
+        UniversalProspectingRequest,
+        LocationAllocation,
+        SearchDirectionality,
+    )
+
+    class _FakeLedger:
+        def get_seen_nits(self, campaign=None):
+            return set()
+        def is_seen(self, *args, **kwargs):
+            return False
+        def record_nits(self, *args, **kwargs):
+            pass
+
+    class _FakeAuditor:
+        last_extracted_contacts = {}
+        last_extracted_evidence = {}
+        def audit_and_extract(self, url, name, trust_verified_url=False):
+            ev = {
+                "site_title": "Concepto Mobiliario - Lockers y Muebles de Oficina RD",
+                "meta_description": "Fabricantes de lockers metálicos y mobiliario corporativo en Santo Domingo",
+                "h1_headings": "Lockers Metálicos",
+                "business_snippet": "Venta de lockers metálicos para oficinas y coworking en RD.",
+                "business_summary": "Fabricantes de lockers metálicos y mobiliario corporativo en Santo Domingo",
+            }
+            contacts = {
+                "emails": ["ventas@conceptomobiliario.com.do"],
+                "primary_email": "ventas@conceptomobiliario.com.do",
+                "sales_emails": ["ventas@conceptomobiliario.com.do"],
+                "procurement_emails": [],
+                "additional_emails": [],
+                "phones": ["+1 809 535 5452"],
+                "primary_phone": "+1 809 535 5452",
+                "additional_phones": [],
+                "whatsapp": "",
+                "business_evidence": ev,
+            }
+            self.last_extracted_contacts = contacts
+            self.last_extracted_evidence = ev
+            return True, url, "Portal Activo Verificado", contacts
+        def audit(self, url, name, trust_verified_url=False):
+            ok, u, note, _ = self.audit_and_extract(url, name, trust_verified_url=trust_verified_url)
+            return ok, u, note
+        def batch_audit_and_extract(self, items, max_workers=8):
+            out = {}
+            for it in items:
+                u = it.get("website") or it.get("website_url") or ""
+                if u:
+                    out[u] = self.audit_and_extract(u, it.get("company_name", ""), trust_verified_url=True)
+            return out
+
+    places_candidate = {
+        "nit": "PLACES-DO-ABC123",
+        "company_name": "Concepto Mobiliario SRL",
+        "city": "Santo Domingo",
+        "department": "Distrito Nacional",
+        "phone": "+1 809 535 5452",
+        "email": "",
+        "website": "https://conceptomobiliario.com.do/",
+        "ciiu_code": "",
+        "sector": "furniture_store, office_furniture",
+        "data_source": "GOOGLE_PLACES_DO",
+    }
+
+    fake_reviewer = MagicMock()
+    def _mock_review_batch(candidates, **kwargs):
+        accepted = [c for c in candidates if c.get("nit") == "PLACES-DO-ABC123"]
+        rejected = [c for c in candidates if c.get("nit") != "PLACES-DO-ABC123"]
+        return {
+            "accepted": accepted,
+            "rejected": rejected,
+            "borderline": [],
+            "verdicts": [
+                {
+                    "tax_id": c.get("nit"),
+                    "company_name": c.get("company_name"),
+                    "relevant": c.get("nit") == "PLACES-DO-ABC123",
+                    "confidence": 96 if c.get("nit") == "PLACES-DO-ABC123" else 10,
+                    "actual_ciiu": "3110",
+                    "actual_sector": "Fabricación de muebles y lockers",
+                    "business_summary": c.get("business_summary") or "",
+                }
+                for c in candidates
+            ],
+            "stats": {"calls": 1, "cost_cop": 0.1},
+            "used_fallback": False,
+            "systemic_negative_terms": [],
+        }
+    fake_reviewer.review_batch.side_effect = _mock_review_batch
+
+    uc = GenerateProspectsUseCase(
+        ledger=_FakeLedger(),
+        web_auditor=_FakeAuditor(),
+        verify_mx_fn=lambda email: (True, "mail.conceptomobiliario.com.do"),
+        mailbox_verifier=None,
+        relevance_reviewer=fake_reviewer,
+    )
+
+    # Deliberately pass a mismatched sector/CIIU (as if LLM misclassified 'oficinas/coworking' as 6820/5011)
+    req = UniversalProspectingRequest(
+        offer_description="Proveedores de lockers para oficinas y coworking en Republica Dominicana",
+        directionality=SearchDirectionality.CLIENT_TO_VENDORS,
+        sectors=["logistics_warehousing"],
+        ciiu_codes=["6820", "5011"],
+        keywords_include=["lockers", "mobiliario"],
+        tier=2,
+        total_leads=5,
+        locations=[LocationAllocation(country="DO", region="Distrito Nacional", city="Nacional", allocated_leads=5)],
+    )
+
+    with patch("src.adapters.registries.dominican_republic.dgcp_dr_adapter.DgcpDrAdapter.fetch_candidates", return_value=[]), \
+         patch("src.adapters.harvesters.google_places_discovery_adapter.GooglePlacesDiscoveryAdapter.fetch_candidates", return_value=[places_candidate]):
+        res = uc.execute(universal_request=req, dry_run=True)
+
+    assert res["total_qualified"] == 1
+    assert res["leads"][0]["nit"] == "PLACES-DO-ABC123"
+    assert res["leads"][0]["email"] == "ventas@conceptomobiliario.com.do"
+    assert fake_reviewer.review_batch.called
+

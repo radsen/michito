@@ -98,6 +98,12 @@ def resolve_sector_taxonomy_rules(
         "logistics": "logistics_warehousing",
         "construction": "construction_infrastructure",
         "manufacturing": "manufacturing_industrial",
+        "muebles_oficina_lockers": "manufacturing_industrial",
+        "mobiliario": "manufacturing_industrial",
+        "muebles": "manufacturing_industrial",
+        "furniture": "manufacturing_industrial",
+        "office_furniture": "manufacturing_industrial",
+        "lockers": "manufacturing_industrial",
         "fashion": "fashion_apparel_textiles",
         "moda": "fashion_apparel_textiles",
         "textiles": "fashion_apparel_textiles",
@@ -917,7 +923,7 @@ class GenerateProspectsUseCase:
         print(f"[Ledger] Tracking {len(seen_nits)} previously prospected accounts. Exclusions active.")
 
         contracts_adapter = self.contracts_adapter or SecopContractsAdapter(timeout=4)
-        web_auditor = self.web_auditor or WebsiteAuditor(timeout=2.0)
+        web_auditor = self.web_auditor or WebsiteAuditor(timeout=4.5)
 
         all_selected: List[Dict[str, Any]] = []
         overall_start_time = time.time()
@@ -1683,10 +1689,13 @@ class GenerateProspectsUseCase:
 
                     # DANE / Regional Activity Classification
                     item_ciiu = item.get("ciiu_code")
+                    is_places_discovery = str(item.get("data_source") or "").startswith("GOOGLE_PLACES_")
+                    has_verified_statutory_ciiu = bool(item_ciiu)
                     if item_ciiu:
                         try:
                             ciiu_obj = CiiuCode.from_code(str(item_ciiu))
                         except Exception:
+                            has_verified_statutory_ciiu = False
                             ciiu_obj = CiiuCode.infer_from_text(
                                 company_name=company_name,
                                 email=email,
@@ -1702,11 +1711,15 @@ class GenerateProspectsUseCase:
 
                     # Cross-Sector Negative Division Guard (Dynamically Enforced from PostgreSQL Taxonomy)
                     if forbidden_divisions and cand_division in forbidden_divisions:
-                        continue
+                        if has_verified_statutory_ciiu or not is_places_discovery:
+                            continue
 
                     # Cross-Sector Positive Division Guard (Dynamically Enforced from PostgreSQL Taxonomy)
+                    # Commercial Google Places discoveries without a verified statutory CIIU bypass
+                    # guessed-CIIU division pruning so Gemini 3 Flash audits their live website evidence directly.
                     if allowed_divisions and cand_division not in allowed_divisions:
-                        continue
+                        if has_verified_statutory_ciiu or not is_places_discovery:
+                            continue
 
                     # Cross-Sector Negative Contamination Gate
                     # Rejects candidates whose reported sector or name fundamentally belongs to an incompatible industry
@@ -1761,7 +1774,7 @@ class GenerateProspectsUseCase:
                                 continue
 
                     # CIIU Specific Filtering if requested
-                    if effective_ciius and len(effective_ciius) > 0:
+                    if effective_ciius and len(effective_ciius) > 0 and (has_verified_statutory_ciiu or not is_places_discovery):
                         ciiu_clean = [c.upper().strip() for c in effective_ciius]
                         cand_ciiu = ciiu_obj.code.upper()
                         # Enforce exact match, prefix match, or 3-digit group match (e.g. 463 for food wholesale).
@@ -1790,7 +1803,14 @@ class GenerateProspectsUseCase:
                                 ]
                             if not valid_substantive_kws:
                                 continue
-                            if not any(kw in company_name.lower() or kw in str(item.get("sector", "")).lower() for kw in valid_substantive_kws):
+                            cand_evidence_text = " ".join([
+                                company_name.lower(),
+                                str(item.get("sector", "")).lower(),
+                                str(item.get("site_title", "")).lower(),
+                                str(item.get("meta_description", "")).lower(),
+                                str(item.get("business_summary", "")).lower(),
+                            ])
+                            if not any(kw in cand_evidence_text for kw in valid_substantive_kws):
                                 continue
 
                     # Trigger 1: Public Contract Awards

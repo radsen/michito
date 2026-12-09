@@ -55,7 +55,7 @@ class WebsiteAuditor:
     Audits candidate URLs to ensure high data fidelity for B2B intelligence dossiers.
     """
 
-    def __init__(self, timeout: float = 2.0):
+    def __init__(self, timeout: float = 4.5):
         self.timeout = timeout
         self.ssl_context = ssl.create_default_context()
         self.ssl_context.check_hostname = False
@@ -260,7 +260,7 @@ class WebsiteAuditor:
                 contacts["mobile_phones"].append(formatted)
 
         # 3.3 Ecuador 🇪🇨: Mobile (+593 9xx xxx xxx) and PBX (+593 2/4 xxx xxxx)
-        ec_mobiles = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)?(9\d)[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
+        ec_mobiles = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)(9\d)[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
         for p1, p2, p3 in ec_mobiles:
             formatted = f"+593 {p1} {p2} {p3}"
             if formatted not in contacts["phones"]:
@@ -268,7 +268,13 @@ class WebsiteAuditor:
             if formatted not in contacts["mobile_phones"]:
                 contacts["mobile_phones"].append(formatted)
 
-        ec_landlines = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)?\(?([2-7])\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
+        # Require explicit +593 prefix (or 0[2-7] + separator when country_hint == 'EC') so 8-digit dates like 20250809 never match
+        ec_landline_pattern = (
+            r"(?:^|[^\d])(?:\+?593[\s.-]?|0)\(?([2-7])\)?[\s.-](\d{3})[\s.-]?(\d{4})(?:[^\d]|$)"
+            if country_hint == "EC"
+            else r"(?:^|[^\d])\+593[\s.-]?\(?([2-7])\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)"
+        )
+        ec_landlines = re.findall(ec_landline_pattern, html)
         for p1, p2, p3 in ec_landlines:
             formatted = f"+593 {p1} {p2} {p3}"
             if formatted not in contacts["phones"]:
@@ -355,11 +361,13 @@ class WebsiteAuditor:
 
         cache_key = f"{raw_url.strip().lower()}:{company_name.lower().strip()}:{int(trust_verified_url)}"
         if cache_key in self._cache:
-            if cache_key in self._contacts_cache:
-                self.last_extracted_contacts = self._contacts_cache[cache_key]
-            if cache_key in self._evidence_cache:
-                self.last_extracted_evidence = self._evidence_cache[cache_key]
+            self.last_extracted_contacts = self._contacts_cache.get(cache_key, {})
+            self.last_extracted_evidence = self._evidence_cache.get(cache_key, {})
             return self._cache[cache_key]
+
+        # Clear transient per-call caches so a failed/timed-out domain never leaks the previous company's contacts
+        self.last_extracted_contacts = {}
+        self.last_extracted_evidence = {}
 
         url = raw_url.strip()
         if not url.startswith("http"):
@@ -407,7 +415,7 @@ class WebsiteAuditor:
                     self._cache[cache_key] = res
                     return res
 
-                html_bytes = resp.read(35000)
+                html_bytes = resp.read(180000)
                 raw_html = html_bytes.decode("utf-8", errors="ignore")
                 html = raw_html.lower()
 
@@ -461,7 +469,7 @@ class WebsiteAuditor:
         when the landing page lacks direct commercial or phone contacts.
         Limits probes to at most 2 subpaths with short timeouts (1.2s).
         """
-        subpaths = ["/contacto", "/contactenos", "/contact-us", "/nosotros", "/quienes-somos"]
+        subpaths = ["/contacto", "/contactenos", "/contact", "/contact-us", "/nosotros", "/quienes-somos"]
         parsed_base = urllib.parse.urlparse(base_url)
         root = f"{parsed_base.scheme}://{parsed_base.netloc}"
 
@@ -478,9 +486,9 @@ class WebsiteAuditor:
             target_sub = f"{root}{path}"
             try:
                 req = urllib.request.Request(target_sub, headers=headers)
-                with urllib.request.urlopen(req, context=self.ssl_context, timeout=1.2) as resp:
+                with urllib.request.urlopen(req, context=self.ssl_context, timeout=min(self.timeout, 3.0)) as resp:
                     if resp.status == 200:
-                        sub_bytes = resp.read(30000)
+                        sub_bytes = resp.read(120000)
                         sub_html = sub_bytes.decode("utf-8", errors="ignore").lower()
                         sub_contacts = self.extract_contacts_from_html(sub_html, target_domain=domain)
                         existing_contacts = self.merge_contact_dicts(existing_contacts, sub_contacts)
@@ -546,12 +554,15 @@ class WebsiteAuditor:
         Audits candidate website and returns validation state along with extracted contacts (emails, WhatsApp, phones).
         """
         is_ok, url, note = self.audit(raw_url, company_name, trust_verified_url=trust_verified_url)
-        cache_key = f"{(raw_url or '').strip().lower()}:{(company_name or '').lower().strip()}:{int(trust_verified_url)}"
-        contacts = self._contacts_cache.get(cache_key) or self.last_extracted_contacts or {
+        empty_contacts: Dict[str, Any] = {
             "emails": [], "phones": [], "whatsapp": "", "primary_email": None, "primary_phone": None,
             "sales_emails": [], "procurement_emails": [], "executive_emails": [], "general_emails": [],
             "additional_emails": [], "additional_phones": [], "mobile_phones": [], "landline_phones": []
         }
+        if not is_ok:
+            return is_ok, url, note, empty_contacts
+        cache_key = f"{(raw_url or '').strip().lower()}:{(company_name or '').lower().strip()}:{int(trust_verified_url)}"
+        contacts = self._contacts_cache.get(cache_key) or self.last_extracted_contacts or empty_contacts
         return is_ok, url, note, contacts
 
     def batch_audit_and_extract(
