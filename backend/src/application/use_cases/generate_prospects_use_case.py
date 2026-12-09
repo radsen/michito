@@ -2137,15 +2137,16 @@ class GenerateProspectsUseCase:
                     consecutive_empty_rounds += 1
                 else:
                     relevance_audit["rounds_executed"] += 1
-                    try:
-                        web_auditor.batch_audit_and_extract(prefiltered_items, max_workers=8)
-                    except Exception as b_err:
-                        print(f"[GenerateProspects] Batch website audit warning: {b_err}")
-
                     max_collect_this_round = min(
                         max(int(shortfall * rel_oversample), shortfall + 5),
                         max(1, territory_eval_cap - territory_evaluated),
                     )
+                    audit_slice = prefiltered_items[:max(max_collect_this_round * 2, 40)]
+                    try:
+                        web_auditor.batch_audit_and_extract(audit_slice, max_workers=16)
+                    except Exception as b_err:
+                        print(f"[GenerateProspects] Batch website audit warning: {b_err}")
+
                     round_deliverable = _run_deliverability_pass(prefiltered_items, max_collect=max_collect_this_round)
                     territory_evaluated += len(round_deliverable)
 
@@ -2181,6 +2182,20 @@ class GenerateProspectsUseCase:
                         accepted_batch = review_res.get("accepted") or []
                         rejected_batch = review_res.get("rejected") or []
                         borderline_batch = review_res.get("borderline") or []
+
+                        # Upgrade guessed CIIU/sector labels on accepted leads with Gemini's verified verdict
+                        for a_cand in accepted_batch:
+                            av = a_cand.get("_relevance_verdict") or {}
+                            verified_ciiu = str(av.get("actual_ciiu") or "").strip()
+                            if verified_ciiu and len(verified_ciiu) >= 4:
+                                try:
+                                    upgraded_ciiu = CiiuCode.from_code(verified_ciiu)
+                                    a_cand["ciiu"] = upgraded_ciiu
+                                    a_cand["ciiu_code"] = upgraded_ciiu.code
+                                except Exception:
+                                    pass
+                            if av.get("actual_sector"):
+                                a_cand["sector"] = str(av["actual_sector"]).strip()
 
                         # 4. Non-Destructive Lakehouse Auto-Learning (ALL evaluated companies: kept OR rejected)
                         if sql_lakehouse and hasattr(sql_lakehouse, "update_company_semantic_profile"):

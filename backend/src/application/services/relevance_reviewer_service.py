@@ -85,7 +85,7 @@ class RelevanceReviewerService:
 
     MODELS_LADDER = ["gemini-3-flash-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]
 
-    def __init__(self, api_key: Optional[str] = None, timeout: float = 15.0):
+    def __init__(self, api_key: Optional[str] = None, timeout: float = 35.0):
         self.api_key = (api_key if api_key is not None else os.environ.get("GEMINI_API_KEY", "")).strip()
         self.timeout = timeout
 
@@ -101,7 +101,7 @@ class RelevanceReviewerService:
         min_confidence: int = 80,
         borderline_low: int = 65,
         require_evidence: bool = True,
-        batch_size: int = 25,
+        batch_size: int = 12,
         max_llm_calls: int = 40,
         calls_used_so_far: int = 0,
     ) -> Dict[str, Any]:

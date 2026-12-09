@@ -479,14 +479,16 @@ class WebsiteAuditor:
             "Accept-Language": "es-CO,es;q=0.9,en;q=0.8",
         }
 
+        attempts = 0
         probed = 0
         for path in subpaths:
-            if probed >= 2:
+            if probed >= 2 or attempts >= 3:
                 break
+            attempts += 1
             target_sub = f"{root}{path}"
             try:
                 req = urllib.request.Request(target_sub, headers=headers)
-                with urllib.request.urlopen(req, context=self.ssl_context, timeout=min(self.timeout, 3.0)) as resp:
+                with urllib.request.urlopen(req, context=self.ssl_context, timeout=min(self.timeout, 2.0)) as resp:
                     if resp.status == 200:
                         sub_bytes = resp.read(120000)
                         sub_html = sub_bytes.decode("utf-8", errors="ignore").lower()
@@ -568,7 +570,7 @@ class WebsiteAuditor:
     def batch_audit_and_extract(
         self,
         candidate_items: List[Dict[str, Any]],
-        max_workers: int = 8,
+        max_workers: int = 16,
     ) -> Dict[str, Tuple[bool, str, str, Dict[str, Any]]]:
         """
         Concurrently audits and extracts contacts from a batch of candidate entities.
