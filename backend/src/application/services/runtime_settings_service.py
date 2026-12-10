@@ -178,6 +178,36 @@ DEFAULT_RUNTIME_SETTINGS: Dict[str, Dict[str, Any]] = {
         "min": 0,
         "max": 10,
     },
+    "enricher_enabled": {
+        "value": True,
+        "type": "bool",
+        "category": "enrichment",
+        "description": "Enable nightly demand-driven Lakehouse enrichment (Stage 1 Cross-Registry Join + Stage 2 Free DNS Probe & WebsiteAuditor).",
+    },
+    "enricher_max_companies_per_run": {
+        "value": 250,
+        "type": "int",
+        "category": "enrichment",
+        "description": "Maximum unenriched Lakehouse companies processed per nightly enrichment execution.",
+        "min": 10,
+        "max": 2000,
+    },
+    "enricher_cooldown_days": {
+        "value": 90,
+        "type": "int",
+        "category": "enrichment",
+        "description": "Minimum days before re-attempting enrichment on an already-processed company.",
+        "min": 7,
+        "max": 365,
+    },
+    "enricher_dns_workers": {
+        "value": 16,
+        "type": "int",
+        "category": "enrichment",
+        "description": "Concurrent DNS/WebsiteAuditor worker threads for nightly Lakehouse enrichment.",
+        "min": 2,
+        "max": 32,
+    },
 }
 
 

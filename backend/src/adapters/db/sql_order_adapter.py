@@ -211,6 +211,14 @@ class SqlOrderAdapter:
                         conn.execute(text("ALTER TABLE companies ADD COLUMN semantic_confidence FLOAT NULL"))
                     if "semantic_verified_at" not in comp_columns:
                         conn.execute(text("ALTER TABLE companies ADD COLUMN semantic_verified_at TIMESTAMP NULL"))
+                    if "enrichment_priority" not in comp_columns:
+                        conn.execute(text("ALTER TABLE companies ADD COLUMN enrichment_priority INTEGER DEFAULT 10"))
+                    if "enrichment_status" not in comp_columns:
+                        conn.execute(text("ALTER TABLE companies ADD COLUMN enrichment_status VARCHAR(32) DEFAULT 'pending'"))
+                    if "enriched_at" not in comp_columns:
+                        conn.execute(text("ALTER TABLE companies ADD COLUMN enriched_at TIMESTAMP NULL"))
+                    if "enrichment_source" not in comp_columns:
+                        conn.execute(text("ALTER TABLE companies ADD COLUMN enrichment_source VARCHAR(64) NULL"))
         except Exception:
             pass
 
@@ -2918,8 +2926,42 @@ class SqlOrderAdapter:
                 .limit(limit)
             )
             rows = session.scalars(stmt).all()
+            # Batch-hydrate enriched contact channels (emails/phones/whatsapp) for returned Lakehouse rows
+            comp_ids = [comp.company_id for comp in rows]
+            channel_map: Dict[str, Dict[str, Any]] = {}
+            if comp_ids:
+                ch_stmt = (
+                    select(
+                        CompanyChannelLinkModel.company_id,
+                        ContactChannelModel.channel_type,
+                        ContactChannelModel.normalized_value,
+                        ContactChannelModel.mx_host,
+                        ContactChannelModel.verification_state,
+                    )
+                    .join(ContactChannelModel, CompanyChannelLinkModel.channel_id == ContactChannelModel.channel_id)
+                    .where(
+                        CompanyChannelLinkModel.company_id.in_(comp_ids),
+                        or_(
+                            ContactChannelModel.suppressed_opt_out.is_(False),
+                            ContactChannelModel.suppressed_opt_out.is_(None),
+                        ),
+                    )
+                )
+                for cid, ctype, norm_val, mx_h, v_state in session.execute(ch_stmt).all():
+                    entry = channel_map.setdefault(cid, {"email": "", "mx_host": "", "phone": "", "whatsapp": ""})
+                    if ctype in ("corporate_email", "statutory_email") and not entry["email"]:
+                        entry["email"] = norm_val or ""
+                        if mx_h:
+                            entry["mx_host"] = mx_h
+                    elif ctype in ("mobile_phone", "landline_pbx"):
+                        if not entry["phone"]:
+                            entry["phone"] = norm_val or ""
+                        if v_state == "whatsapp_active" and not entry["whatsapp"]:
+                            entry["whatsapp"] = norm_val or ""
+
             out: List[Dict[str, Any]] = []
             for comp in rows:
+                ch = channel_map.get(comp.company_id) or {}
                 out.append(
                     {
                         "company_id": comp.company_id,
@@ -2940,6 +2982,10 @@ class SqlOrderAdapter:
                         "website": comp.website_url or "",
                         "website_url": comp.website_url or "",
                         "website_audit_status": comp.website_status or "UNVERIFIED",
+                        "email": ch.get("email") or "",
+                        "mx_host": ch.get("mx_host") or "",
+                        "phone": ch.get("phone") or "",
+                        "whatsapp": ch.get("whatsapp") or "",
                         "country": c_code,
                         "currency": currency_map.get(c_code, "USD"),
                         "data_source": f"LAKEHOUSE_LAYER1_{c_code}_REGISTRY",
@@ -2990,6 +3036,268 @@ class SqlOrderAdapter:
                 "municipality": match.municipality,
                 "department": match.department,
             }
+
+    # ------------------------------------------------------------------
+    # Phase C: Demand-Driven Lakehouse Enricher Queue & 3NF Persistence
+    # ------------------------------------------------------------------
+    def enqueue_companies_for_enrichment(
+        self,
+        company_ids: List[str],
+        priority: int = 100,
+    ) -> int:
+        """
+        Bumps active Lakehouse companies (matched by real buyer orders) to P0 priority
+        so the nightly enricher processes them first.
+        """
+        clean_ids = list(dict.fromkeys(str(cid).strip() for cid in (company_ids or []) if cid))
+        if not clean_ids:
+            return 0
+        updated = 0
+        with self._get_session() as session:
+            rows = session.scalars(
+                select(CompanyModel).where(CompanyModel.company_id.in_(clean_ids))
+            ).all()
+            for comp in rows:
+                cur_prio = int(comp.enrichment_priority or 10)
+                if priority > cur_prio:
+                    comp.enrichment_priority = priority
+                    updated += 1
+                if comp.enrichment_status in (None, "", "exhausted_90d") and not comp.website_url:
+                    comp.enrichment_status = "pending"
+            session.commit()
+        return updated
+
+    def get_companies_for_enrichment(
+        self,
+        country: Optional[str] = None,
+        limit: int = 250,
+        cooldown_days: int = 90,
+    ) -> List[Dict[str, Any]]:
+        """
+        Selects top-priority active Lakehouse companies missing a verified website or
+        contact channels, respecting the 90-day cooldown window so we never re-probe
+        the same company repeatedly.
+        """
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(cooldown_days)))
+        with self._get_session() as session:
+            conditions: List[Any] = [
+                or_(CompanyModel.enriched_at.is_(None), CompanyModel.enriched_at < cutoff),
+                or_(
+                    CompanyModel.website_url.is_(None),
+                    CompanyModel.website_url == "",
+                    CompanyModel.enrichment_status.in_(("pending", None)),
+                ),
+            ]
+            if country:
+                conditions.append(CompanyModel.country == country.strip().upper())
+
+            stmt = (
+                select(CompanyModel)
+                .where(and_(*conditions))
+                .order_by(
+                    CompanyModel.enrichment_priority.desc(),
+                    CompanyModel.updated_at.desc(),
+                )
+                .limit(limit)
+            )
+            rows = session.scalars(stmt).all()
+            existing_contact_cids: set[str] = set()
+            if rows:
+                cids = [c.company_id for c in rows]
+                contact_rows = session.scalars(
+                    select(CompanyChannelLinkModel.company_id)
+                    .join(
+                        ContactChannelModel,
+                        CompanyChannelLinkModel.channel_id == ContactChannelModel.channel_id,
+                    )
+                    .where(
+                        CompanyChannelLinkModel.company_id.in_(cids),
+                        or_(
+                            ContactChannelModel.suppressed_opt_out.is_(False),
+                            ContactChannelModel.suppressed_opt_out.is_(None),
+                        ),
+                    )
+                ).all()
+                existing_contact_cids = set(contact_rows)
+
+            return [
+                {
+                    "company_id": c.company_id,
+                    "tax_id": c.tax_id,
+                    "country": c.country,
+                    "legal_name": c.legal_name,
+                    "clean_name": c.clean_name,
+                    "trade_name": c.trade_name or "",
+                    "municipality": c.municipality or "",
+                    "department": c.department or "",
+                    "primary_ciiu": c.primary_ciiu or "",
+                    "macrosector": c.macrosector or "",
+                    "website_url": c.website_url or "",
+                    "website_status": c.website_status or "UNVERIFIED",
+                    "business_summary": c.business_summary or "",
+                    "enrichment_priority": int(c.enrichment_priority or 10),
+                    "has_contact_channel": c.company_id in existing_contact_cids,
+                }
+                for c in rows
+            ]
+
+    def cross_match_company_with_leads_inventory(
+        self,
+        country: str,
+        tax_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Stage 1 ($0.00): Cross-joins a Lakehouse company against verified `leads` inventory
+        by normalized tax_id (NIT/RNC/RUC) to inherit verified email, phone, website, and MX host.
+        """
+        c_code = (country or "CO").strip().upper()
+        clean_tid = re.sub(r"\D", "", str(tax_id or ""))
+        if not clean_tid:
+            return None
+        candidate_lead_id = f"{c_code}_{clean_tid}"
+        with self._get_session() as session:
+            lead = session.get(LeadModel, candidate_lead_id)
+            if not lead:
+                stmt = (
+                    select(LeadModel)
+                    .where(
+                        LeadModel.country == c_code,
+                        or_(LeadModel.tax_id == str(tax_id), LeadModel.tax_id == clean_tid),
+                    )
+                    .limit(1)
+                )
+                lead = session.scalars(stmt).first()
+            if not lead:
+                return None
+            return {
+                "website_url": lead.website_url or "",
+                "website_audit_status": lead.website_audit_status or "",
+                "email": lead.verified_email or "",
+                "mx_host": lead.mx_host or "",
+                "phone": lead.direct_mobile_phone or "",
+                "primary_ciiu": lead.ciiu_code or "",
+                "macrosector": lead.sector_macro or "",
+                "business_summary": lead.activity_description or "",
+            }
+
+    def record_company_enrichment_result(
+        self,
+        company_id: str,
+        website_url: Optional[str],
+        website_status: str,
+        enrichment_status: str,
+        enrichment_source: str,
+        business_summary: Optional[str] = None,
+        primary_ciiu: Optional[str] = None,
+        email: Optional[str] = None,
+        mx_host: Optional[str] = None,
+        phone: Optional[str] = None,
+        whatsapp: Optional[str] = None,
+        additional_emails: Optional[List[str]] = None,
+        additional_phones: Optional[List[str]] = None,
+    ) -> bool:
+        """
+        Non-destructively persists Phase C enrichment discoveries to `companies` and
+        normalized `contact_channels` / `company_channel_links`, strictly respecting
+        Habeas Data opt-out flags (`suppressed_opt_out`).
+        """
+        now = datetime.now(timezone.utc)
+        with self._get_session() as session:
+            comp = session.get(CompanyModel, company_id)
+            if not comp:
+                return False
+
+            if website_url:
+                comp.website_url = website_url
+            if website_status:
+                comp.website_status = website_status
+            if business_summary and (not comp.business_summary or len(business_summary) > len(comp.business_summary)):
+                comp.business_summary = business_summary[:1000]
+            if primary_ciiu and not comp.primary_ciiu:
+                comp.primary_ciiu = str(primary_ciiu).strip().zfill(4)
+
+            comp.enrichment_status = enrichment_status
+            comp.enrichment_source = enrichment_source
+            comp.enriched_at = now
+            comp.updated_at = now
+
+            def _upsert_company_channel(
+                raw_val: str,
+                channel_type: str,
+                usage: str,
+                v_state: str,
+                ch_mx: Optional[str] = None,
+            ) -> None:
+                val = (raw_val or "").strip()
+                if not val:
+                    return
+                norm = val.lower() if "@" in val else re.sub(r"[^\d+]", "", val)
+                if len(norm) < 5:
+                    return
+                existing = session.scalars(
+                    select(ContactChannelModel).where(ContactChannelModel.normalized_value == norm)
+                ).first()
+                if existing:
+                    if existing.suppressed_opt_out:
+                        return  # Strictly respect Habeas Data opt-out
+                    ch_obj = existing
+                    if ch_mx and not ch_obj.mx_host:
+                        ch_obj.mx_host = ch_mx
+                    if v_state in ("mx_valid", "smtp_deliverable", "whatsapp_active"):
+                        ch_obj.verification_state = v_state
+                    ch_obj.verified_at = now
+                else:
+                    import hashlib as _hl
+                    ch_id = f"ch_{_hl.md5(f'{channel_type}:{norm}'.encode('utf-8')).hexdigest()[:16]}"
+                    ch_obj = ContactChannelModel(
+                        channel_id=ch_id,
+                        channel_type=channel_type,
+                        normalized_value=norm,
+                        raw_value=val,
+                        verification_state=v_state,
+                        mx_host=ch_mx,
+                        verified_at=now,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    session.add(ch_obj)
+                    session.flush()
+
+                link_id = f"ccl_{comp.company_id}_{ch_obj.channel_id}"[:128]
+                if not session.get(CompanyChannelLinkModel, link_id):
+                    session.add(
+                        CompanyChannelLinkModel(
+                            link_id=link_id,
+                            company_id=comp.company_id,
+                            channel_id=ch_obj.channel_id,
+                            channel_usage=usage,
+                            is_primary_switchboard=(usage == "headquarters_pbx"),
+                            created_at=now,
+                        )
+                    )
+
+            if email and "@" in email:
+                _upsert_company_channel(
+                    email,
+                    "corporate_email",
+                    "general_inbox",
+                    "mx_valid" if mx_host else "unverified",
+                    ch_mx=mx_host,
+                )
+            for extra_em in (additional_emails or [])[:3]:
+                if extra_em and "@" in extra_em and extra_em != email:
+                    _upsert_company_channel(extra_em, "corporate_email", "general_inbox", "unverified")
+
+            if whatsapp:
+                _upsert_company_channel(whatsapp, "mobile_phone", "whatsapp_direct", "whatsapp_active")
+            if phone and phone != whatsapp:
+                _upsert_company_channel(phone, "mobile_phone", "headquarters_pbx", "unverified")
+            for extra_ph in (additional_phones or [])[:2]:
+                if extra_ph and extra_ph not in (phone, whatsapp):
+                    _upsert_company_channel(extra_ph, "landline_pbx", "headquarters_pbx", "unverified")
+
+            session.commit()
+            return True
 
 
 

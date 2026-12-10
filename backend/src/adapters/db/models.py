@@ -83,6 +83,12 @@ class CompanyModel(Base):
     semantic_confidence: Any = Column(Float, nullable=True)
     semantic_verified_at: Any = Column(DateTime, nullable=True, index=True)
 
+    # Phase C Demand-Driven Lakehouse Enrichment Tracking
+    enrichment_priority: Any = Column(Integer, default=10, index=True)  # 100=P0 demand, 50=P1 sector, 10=P2 catalog
+    enrichment_status: Any = Column(String(32), default="pending", index=True)  # pending | enriched | no_website_confirmed | exhausted_90d
+    enriched_at: Any = Column(DateTime, nullable=True, index=True)
+    enrichment_source: Any = Column(String(64), nullable=True)  # cross_registry | dns_probe | osm_overpass | search_api | google_places
+
     created_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 

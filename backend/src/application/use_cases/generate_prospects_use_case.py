@@ -1354,14 +1354,26 @@ class GenerateProspectsUseCase:
                                 limit=max(ring_target_candidates - len(raw_candidates), 20),
                                 exclude_tax_ids=existing_ids,
                             )
+                            missing_contact_company_ids: List[str] = []
                             for l1_c in l1_lakehouse:
                                 tid = str(l1_c.get("tax_id") or l1_c.get("nit") or "")
+                                if l1_c.get("company_id") and (not l1_c.get("email") or not l1_c.get("phone")):
+                                    missing_contact_company_ids.append(str(l1_c["company_id"]))
                                 if tid and tid not in existing_ids:
                                     existing_ids.add(tid)
                                     r_m, badge = loc_hierarchy.get_ring_for_city(l1_c.get("city") or target_city)
                                     l1_c.setdefault("concentric_ring", f"ring_{r_m}")
                                     l1_c.setdefault("fulfillment_match_type", badge)
                                     raw_candidates.append(l1_c)
+                            # Phase C P0 Demand-Driven Enqueue: prioritize active Lakehouse companies missing contacts
+                            if missing_contact_company_ids and hasattr(self.order_repository, "enqueue_companies_for_enrichment"):
+                                try:
+                                    self.order_repository.enqueue_companies_for_enrichment(
+                                        missing_contact_company_ids[:50],
+                                        priority=100,
+                                    )
+                                except Exception:
+                                    pass
                         except Exception as l1_err:
                             print(f"[GenerateProspects] Layer 1 Lakehouse company search note: {l1_err}")
 
