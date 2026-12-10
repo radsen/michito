@@ -263,7 +263,13 @@ class LakehouseEnricherService:
         country = str(company.get("country") or "CO").strip().upper()
         legal_name = str(company.get("legal_name") or "").strip()
         trade_name = str(company.get("trade_name") or "").strip()
-        existing_website = str(company.get("website_url") or "").strip()
+        raw_existing = str(company.get("website_url") or "").strip()
+        existing_website = (
+            raw_existing
+            if raw_existing.startswith(("http://", "https://"))
+            and not any(p in raw_existing.lower() for p in ("sin sitio web", "presencia en linkedin", "no provisto", "por verificar"))
+            else ""
+        )
         has_existing_contact = bool(company.get("has_contact_channel"))
 
         # ------------------------------------------------------------------
@@ -279,7 +285,10 @@ class LakehouseEnricherService:
         cross = self.sql_adapter.cross_match_company_with_leads_inventory(country, tax_id)
         if cross:
             c_web = (cross.get("website_url") or "").strip()
-            if c_web and c_web.startswith("http") and "Presencia en LinkedIn" not in c_web:
+            if (
+                c_web.startswith(("http://", "https://"))
+                and not any(p in c_web.lower() for p in ("sin sitio web", "presencia en linkedin", "no provisto", "por verificar"))
+            ):
                 stage1_website = stage1_website or c_web
             stage1_email = (cross.get("email") or "").strip()
             stage1_mx = (cross.get("mx_host") or "").strip()
@@ -341,11 +350,19 @@ class LakehouseEnricherService:
             if not dns_ok:
                 continue
 
-            is_ok, final_url, _note, contacts = auditor.audit_and_extract(
-                candidate_url,
-                audit_name,
-                trust_verified_url=False,
-            )
+            try:
+                is_ok, final_url, _note, contacts = auditor.audit_and_extract(
+                    candidate_url,
+                    audit_name,
+                    trust_verified_url=False,
+                    country_hint=country,
+                )
+            except TypeError:
+                is_ok, final_url, _note, contacts = auditor.audit_and_extract(
+                    candidate_url,
+                    audit_name,
+                    trust_verified_url=False,
+                )
             if is_ok and final_url and final_url.startswith("http"):
                 discovered_url = final_url
                 discovered_contacts = contacts or {}

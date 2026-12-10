@@ -219,6 +219,12 @@ class SqlOrderAdapter:
                         conn.execute(text("ALTER TABLE companies ADD COLUMN enriched_at TIMESTAMP NULL"))
                     if "enrichment_source" not in comp_columns:
                         conn.execute(text("ALTER TABLE companies ADD COLUMN enrichment_source VARCHAR(64) NULL"))
+                    conn.execute(
+                        text(
+                            "CREATE INDEX IF NOT EXISTS ix_companies_enrich_queue "
+                            "ON companies (country, enrichment_priority DESC, updated_at DESC)"
+                        )
+                    )
         except Exception:
             pass
 
@@ -3221,6 +3227,8 @@ class SqlOrderAdapter:
             comp.enriched_at = now
             comp.updated_at = now
 
+            seen_link_ids: set[str] = set()
+
             def _upsert_company_channel(
                 raw_val: str,
                 channel_type: str,
@@ -3228,6 +3236,8 @@ class SqlOrderAdapter:
                 v_state: str,
                 ch_mx: Optional[str] = None,
             ) -> None:
+                from sqlalchemy.exc import IntegrityError as _IntegrityError
+
                 val = (raw_val or "").strip()
                 if not val:
                     return
@@ -3249,32 +3259,49 @@ class SqlOrderAdapter:
                 else:
                     import hashlib as _hl
                     ch_id = f"ch_{_hl.md5(f'{channel_type}:{norm}'.encode('utf-8')).hexdigest()[:16]}"
-                    ch_obj = ContactChannelModel(
-                        channel_id=ch_id,
-                        channel_type=channel_type,
-                        normalized_value=norm,
-                        raw_value=val,
-                        verification_state=v_state,
-                        mx_host=ch_mx,
-                        verified_at=now,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    session.add(ch_obj)
-                    session.flush()
+                    try:
+                        with session.begin_nested():
+                            ch_obj = ContactChannelModel(
+                                channel_id=ch_id,
+                                channel_type=channel_type,
+                                normalized_value=norm,
+                                raw_value=val,
+                                verification_state=v_state,
+                                mx_host=ch_mx,
+                                verified_at=now,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                            session.add(ch_obj)
+                            session.flush()
+                    except _IntegrityError:
+                        # Another concurrent worker inserted the exact same normalized channel
+                        ch_obj = session.scalars(
+                            select(ContactChannelModel).where(ContactChannelModel.normalized_value == norm)
+                        ).first()
+                        if not ch_obj or ch_obj.suppressed_opt_out:
+                            return
 
                 link_id = f"ccl_{comp.company_id}_{ch_obj.channel_id}"[:128]
+                if link_id in seen_link_ids:
+                    return
+                seen_link_ids.add(link_id)
                 if not session.get(CompanyChannelLinkModel, link_id):
-                    session.add(
-                        CompanyChannelLinkModel(
-                            link_id=link_id,
-                            company_id=comp.company_id,
-                            channel_id=ch_obj.channel_id,
-                            channel_usage=usage,
-                            is_primary_switchboard=(usage == "headquarters_pbx"),
-                            created_at=now,
-                        )
-                    )
+                    try:
+                        with session.begin_nested():
+                            session.add(
+                                CompanyChannelLinkModel(
+                                    link_id=link_id,
+                                    company_id=comp.company_id,
+                                    channel_id=ch_obj.channel_id,
+                                    channel_usage=usage,
+                                    is_primary_switchboard=(usage == "headquarters_pbx"),
+                                    created_at=now,
+                                )
+                            )
+                            session.flush()
+                    except _IntegrityError:
+                        pass
 
             if email and "@" in email:
                 _upsert_company_channel(

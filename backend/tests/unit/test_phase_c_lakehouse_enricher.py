@@ -346,3 +346,89 @@ def test_enricher_job_runner_executes_multi_country_cleanly(monkeypatch):
         ("CO", 50, 8, True),
         ("EC", 50, 8, True),
     ]
+
+
+def test_website_auditor_rejects_semver_emails_and_non_co_js_phones():
+    from src.adapters.verifiers.website_auditor import WebsiteAuditor
+
+    html = """
+    <html>
+      <head>
+        <script>
+          const pkg = "@formatjs/intl-segmenter@11.7.10";
+          const fakeTs = 3097865384;
+        </script>
+      </head>
+      <body>
+        <p>Contacto: ventas@seandominican.com | Tel: (809) 262-0442</p>
+      </body>
+    </html>
+    """
+    contacts = WebsiteAuditor.extract_contacts_from_html(html, target_domain="seandominican.com", country_hint="DO")
+    assert "intl-segmenter@11.7.10" not in contacts["emails"]
+    assert contacts["primary_email"] == "ventas@seandominican.com"
+    assert "+57 3097865384" not in contacts["phones"]
+    assert "+1 809 262 0442" in contacts["phones"]
+
+
+def test_duplicate_formatted_phone_and_placeholder_website_handling(isolated_sql_adapter):
+    adapter = isolated_sql_adapter
+    adapter.upsert_registry_companies(
+        [
+            {
+                "tax_id": "900888999",
+                "legal_name": "CONSTRUCTORA PLACEHOLDER S.A.S.",
+                "municipality": "Medellín",
+                "website_url": "Sin Sitio Web Corporativo",
+            }
+        ],
+        country="CO",
+    )
+
+    # 1. Duplicate formatted vs unformatted WhatsApp/phone in single persist call must NOT raise IntegrityError
+    ok = adapter.record_company_enrichment_result(
+        company_id="CO_900888999",
+        website_url=None,
+        website_status="NO_WEBSITE_CONFIRMED",
+        enrichment_status="no_website_confirmed",
+        enrichment_source="dns_probe",
+        whatsapp="+573001112233",
+        phone="+57 300 111 2233",
+        additional_phones=["+57-300-111-2233"],
+    )
+    assert ok is True
+
+    # 2. Reset enrichment_status to pending and seed a LeadModel with placeholder website -> Stage 1 MUST treat as no-website
+    with adapter._get_session() as session:
+        comp = session.get(CompanyModel, "CO_900888999")
+        comp.enriched_at = None
+        comp.enrichment_status = "pending"
+        session.add(
+            LeadModel(
+                lead_id="CO_900888999",
+                country="CO",
+                tax_id="900888999",
+                company_name="CONSTRUCTORA PLACEHOLDER S.A.S.",
+                clean_name="constructora placeholder",
+                city="Medellín",
+                decision_maker_name="Gerencia",
+                decision_maker_title="Gerente",
+                website_url="Sin Sitio Web Corporativo",
+                verified_email="gerencia@gmail.com",
+                direct_mobile_phone="+57 300 111 2233",
+            )
+        )
+        session.commit()
+
+    service = LakehouseEnricherService(
+        sql_adapter=adapter,
+        dns_checker=lambda h: (False, ""),
+        mx_resolver=lambda d: "gmail-smtp-in.l.google.com",
+    )
+    res = service.run_batch(country="CO", limit=5, max_workers=1)
+    assert res["no_website_confirmed"] == 1
+    assert res["enriched_cross_registry"] == 0
+    with adapter._get_session() as session:
+        comp = session.get(CompanyModel, "CO_900888999")
+        assert comp.website_status == "NO_WEBSITE_CONFIRMED"
+        assert comp.enrichment_status == "no_website_confirmed"

@@ -128,7 +128,7 @@ else
         --uri="${JOB_URI}" \
         --http-method=POST \
         --oauth-service-account-email="${SA_EMAIL}" \
-        --description="Daily 3:00 AM demand-driven Lakehouse enricher (Stage 1 cross-join + Stage 2 DNS/WebsiteAuditor, $0 external API cost)." \
+        --description="Daily 3:00 AM demand-driven Lakehouse enricher (Stage 1 cross-join + Stage 2 DNS/WebsiteAuditor, zero external API cost)." \
         --quiet
 fi
 

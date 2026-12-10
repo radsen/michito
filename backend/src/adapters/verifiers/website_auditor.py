@@ -192,6 +192,10 @@ class WebsiteAuditor:
                 continue
             if em_clean.startswith(("u00", "xxx", "user@", "name@", "info@domain", "email@")):
                 continue
+            # Reject npm/semver tokens (e.g. intl-segmenter@11.7.10) by requiring alphabetic TLD
+            tld = em_clean.rsplit(".", 1)[-1] if "." in em_clean else ""
+            if not re.match(r"^[a-z]{2,10}$", tld):
+                continue
             if em_clean not in seen_emails:
                 seen_emails.add(em_clean)
                 contacts["emails"].append(em_clean)
@@ -223,14 +227,22 @@ class WebsiteAuditor:
         contacts["additional_emails"] = [e for e in contacts["emails"] if e != contacts["primary_email"]]
 
         # 3. Direct Phone Extraction (Multi-Country: CO 🇨🇴, DO 🇩🇴, EC 🇪🇨)
-        tel_links = re.findall(r'href=["\']tel:([+0-9\s.-]+)["\']', html, flags=re.IGNORECASE)
+        # Strip inline <script>/<style> blocks so JS timestamps & CSS IDs never masquerade as phone numbers
+        phone_html = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", html, flags=re.IGNORECASE | re.DOTALL)
+        tel_links = re.findall(r'href=["\']tel:([+0-9\s.-]+)["\']', phone_html, flags=re.IGNORECASE)
         for t in tel_links:
             clean_t = re.sub(r"[^\d+]", "", t)
             if len(clean_t) >= 7 and clean_t not in contacts["phones"]:
                 contacts["phones"].append(clean_t)
 
         # 3.1 Colombia 🇨🇴: Mobiles (+57 3xx xxx xxxx) and PBX (+57 60x xxx xxxx)
-        co_mobiles = re.findall(r"(?:^|[^\d])(?:\+?57[\s.-]?)?(3[0-2]\d[\s.-]?\d{3}[\s.-]?\d{4})(?:[^\d]|$)", html)
+        # Require explicit +57 prefix on non-CO sites so 10-digit numbers in DO/EC pages never match as CO phones
+        co_mobile_pattern = (
+            r"(?:^|[^\d])(?:\+?57[\s.-]?)?(3[0-2]\d[\s.-]?\d{3}[\s.-]?\d{4})(?:[^\d]|$)"
+            if country_hint == "CO"
+            else r"(?:^|[^\d])\+57[\s.-]?(3[0-2]\d[\s.-]?\d{3}[\s.-]?\d{4})(?:[^\d]|$)"
+        )
+        co_mobiles = re.findall(co_mobile_pattern, phone_html)
         for m in co_mobiles:
             digits = re.sub(r"\D", "", m)
             if len(digits) == 10 and digits.startswith("3"):
@@ -240,7 +252,12 @@ class WebsiteAuditor:
                 if formatted not in contacts["mobile_phones"]:
                     contacts["mobile_phones"].append(formatted)
 
-        co_landlines = re.findall(r"(?:^|[^\d])(?:\+?57[\s.-]?)?(60[1-8][\s.-]?\d{7})(?:[^\d]|$)", html)
+        co_landline_pattern = (
+            r"(?:^|[^\d])(?:\+?57[\s.-]?)?(60[1-8][\s.-]?\d{7})(?:[^\d]|$)"
+            if country_hint == "CO"
+            else r"(?:^|[^\d])\+57[\s.-]?(60[1-8][\s.-]?\d{7})(?:[^\d]|$)"
+        )
+        co_landlines = re.findall(co_landline_pattern, phone_html)
         for l in co_landlines:
             digits = re.sub(r"\D", "", l)
             if len(digits) == 10 and digits.startswith("60"):
@@ -251,7 +268,7 @@ class WebsiteAuditor:
                     contacts["landline_phones"].append(formatted)
 
         # 3.2 Dominican Republic 🇩🇴: (809, 829, 849)
-        dr_phones = re.findall(r"(?:^|[^\d])(?:\+?1[\s.-]?)?\(?(8[024]9)\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
+        dr_phones = re.findall(r"(?:^|[^\d])(?:\+?1[\s.-]?)?\(?(8[024]9)\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", phone_html)
         for p1, p2, p3 in dr_phones:
             formatted = f"+1 {p1} {p2} {p3}"
             if formatted not in contacts["phones"]:
@@ -260,7 +277,7 @@ class WebsiteAuditor:
                 contacts["mobile_phones"].append(formatted)
 
         # 3.3 Ecuador 🇪🇨: Mobile (+593 9xx xxx xxx) and PBX (+593 2/4 xxx xxxx)
-        ec_mobiles = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)(9\d)[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", html)
+        ec_mobiles = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)(9\d)[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", phone_html)
         for p1, p2, p3 in ec_mobiles:
             formatted = f"+593 {p1} {p2} {p3}"
             if formatted not in contacts["phones"]:
@@ -274,7 +291,7 @@ class WebsiteAuditor:
             if country_hint == "EC"
             else r"(?:^|[^\d])\+593[\s.-]?\(?([2-7])\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)"
         )
-        ec_landlines = re.findall(ec_landline_pattern, html)
+        ec_landlines = re.findall(ec_landline_pattern, phone_html)
         for p1, p2, p3 in ec_landlines:
             formatted = f"+593 {p1} {p2} {p3}"
             if formatted not in contacts["phones"]:
@@ -352,14 +369,20 @@ class WebsiteAuditor:
 
         return False
 
-    def audit(self, raw_url: str, company_name: str, trust_verified_url: bool = False) -> Tuple[bool, str, str]:
+    def audit(
+        self,
+        raw_url: str,
+        company_name: str,
+        trust_verified_url: bool = False,
+        country_hint: str = "CO",
+    ) -> Tuple[bool, str, str]:
         """
         Returns (is_active_marketing_site, display_url, status_notes)
         """
         if not raw_url or raw_url.strip() in ("No Provisto", "Por verificar", "0", ""):
             return False, "Presencia en LinkedIn Corporativo", "Sin portal web registrado"
 
-        cache_key = f"{raw_url.strip().lower()}:{company_name.lower().strip()}:{int(trust_verified_url)}"
+        cache_key = f"{raw_url.strip().lower()}:{company_name.lower().strip()}:{int(trust_verified_url)}:{country_hint.upper()}"
         if cache_key in self._cache:
             self.last_extracted_contacts = self._contacts_cache.get(cache_key, {})
             self.last_extracted_evidence = self._evidence_cache.get(cache_key, {})
@@ -420,7 +443,7 @@ class WebsiteAuditor:
                 html = raw_html.lower()
 
                 # Extract corporate contacts & semantic business evidence from HTML stream (0 extra HTTP calls)
-                contacts = self.extract_contacts_from_html(html, target_domain=final_domain)
+                contacts = self.extract_contacts_from_html(html, target_domain=final_domain, country_hint=country_hint)
                 evidence = self.extract_business_evidence_from_html(raw_html)
                 contacts["business_evidence"] = evidence
                 self.last_extracted_contacts = contacts
@@ -448,7 +471,7 @@ class WebsiteAuditor:
 
                 # Deep subpath crawling if root lacked emails or phones
                 if not contacts.get("emails") or not contacts.get("phones"):
-                    contacts = self._deep_crawl_subpaths(final_url, final_domain, contacts)
+                    contacts = self._deep_crawl_subpaths(final_url, final_domain, contacts, country_hint=country_hint)
                     self.last_extracted_contacts = contacts
                     self._contacts_cache[cache_key] = contacts
 
@@ -463,7 +486,13 @@ class WebsiteAuditor:
             self._cache[cache_key] = res
             return res
 
-    def _deep_crawl_subpaths(self, base_url: str, domain: str, existing_contacts: Dict[str, Any]) -> Dict[str, Any]:
+    def _deep_crawl_subpaths(
+        self,
+        base_url: str,
+        domain: str,
+        existing_contacts: Dict[str, Any],
+        country_hint: str = "CO",
+    ) -> Dict[str, Any]:
         """
         Deep-probes high-intent corporate subpaths (/contacto, /contactenos, /nosotros)
         when the landing page lacks direct commercial or phone contacts.
@@ -492,7 +521,7 @@ class WebsiteAuditor:
                     if resp.status == 200:
                         sub_bytes = resp.read(120000)
                         sub_html = sub_bytes.decode("utf-8", errors="ignore").lower()
-                        sub_contacts = self.extract_contacts_from_html(sub_html, target_domain=domain)
+                        sub_contacts = self.extract_contacts_from_html(sub_html, target_domain=domain, country_hint=country_hint)
                         existing_contacts = self.merge_contact_dicts(existing_contacts, sub_contacts)
                         probed += 1
                         # If we successfully found both direct phone and email, terminate probe early
@@ -551,11 +580,17 @@ class WebsiteAuditor:
         merged["additional_phones"] = [p for p in merged["phones"] if p != merged["primary_phone"]]
         return merged
 
-    def audit_and_extract(self, raw_url: str, company_name: str, trust_verified_url: bool = False) -> Tuple[bool, str, str, Dict[str, Any]]:
+    def audit_and_extract(
+        self,
+        raw_url: str,
+        company_name: str,
+        trust_verified_url: bool = False,
+        country_hint: str = "CO",
+    ) -> Tuple[bool, str, str, Dict[str, Any]]:
         """
         Audits candidate website and returns validation state along with extracted contacts (emails, WhatsApp, phones).
         """
-        is_ok, url, note = self.audit(raw_url, company_name, trust_verified_url=trust_verified_url)
+        is_ok, url, note = self.audit(raw_url, company_name, trust_verified_url=trust_verified_url, country_hint=country_hint)
         empty_contacts: Dict[str, Any] = {
             "emails": [], "phones": [], "whatsapp": "", "primary_email": None, "primary_phone": None,
             "sales_emails": [], "procurement_emails": [], "executive_emails": [], "general_emails": [],
@@ -563,7 +598,7 @@ class WebsiteAuditor:
         }
         if not is_ok:
             return is_ok, url, note, empty_contacts
-        cache_key = f"{(raw_url or '').strip().lower()}:{(company_name or '').lower().strip()}:{int(trust_verified_url)}"
+        cache_key = f"{(raw_url or '').strip().lower()}:{(company_name or '').lower().strip()}:{int(trust_verified_url)}:{country_hint.upper()}"
         contacts = self._contacts_cache.get(cache_key) or self.last_extracted_contacts or empty_contacts
         return is_ok, url, note, contacts
 
@@ -590,7 +625,8 @@ class WebsiteAuditor:
                     raw_url = f"https://www.{dom}"
             if not raw_url:
                 return None, (False, "Presencia en LinkedIn Corporativo", "Sin portal web registrado", {})
-            res = self.audit_and_extract(raw_url, company_name, trust_verified_url=is_places_url)
+            country_hint = str(item.get("country") or "CO").strip().upper()
+            res = self.audit_and_extract(raw_url, company_name, trust_verified_url=is_places_url, country_hint=country_hint)
             return raw_url, res
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
