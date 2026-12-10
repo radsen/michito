@@ -365,3 +365,14 @@ def test_no_website_only_mode_rejects_live_websites_and_keeps_active_noweb_compa
     rev_kwargs = fake_reviewer.review_batch.call_args.kwargs
     assert rev_kwargs["website_filter"] == "no_website_only"
     assert rev_kwargs["require_evidence"] is False
+
+
+def test_api_root_redirects_to_frontend_url_when_hosted_separately():
+    from src.entrypoints.api import main as api_main
+    client = TestClient(api_main.app)
+    with patch.dict("os.environ", {"FRONTEND_URL": "https://michito-web-prod.run.app"}), \
+         patch("src.entrypoints.api.main.os.path.exists", return_value=False):
+        resp = client.get("/", follow_redirects=False)
+        assert resp.status_code == 302
+        assert resp.headers["location"] == "https://michito-web-prod.run.app"
+

@@ -214,9 +214,14 @@ if os.path.exists(assets_dir):
     app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
 @app.get("/", response_class=HTMLResponse)
-def get_root_portal():
-    """Serves the primary Michito B2B Lead Intelligence Order Portal (No Cache)."""
+def get_root_portal(request: Request):
+    """Redirects API root to FRONTEND_URL when hosted separately (Cloud Run), else serves local portal."""
     dist_index = _find_static_file("clients/web/dist/index.html")
+    frontend_url = (os.environ.get("FRONTEND_URL") or "").strip().rstrip("/")
+    if frontend_url.startswith(("http://", "https://")) and not os.path.exists(dist_index):
+        from urllib.parse import urlparse
+        if urlparse(frontend_url).netloc and urlparse(frontend_url).netloc != request.url.netloc:
+            return RedirectResponse(url=frontend_url, status_code=302, headers=NO_CACHE_HEADERS)
     public_index = _find_static_file("clients/web/public/index.html")
     index_path = dist_index if os.path.exists(dist_index) else public_index
     return FileResponse(index_path, media_type="text/html", headers=NO_CACHE_HEADERS)
