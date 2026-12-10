@@ -124,7 +124,7 @@ class RequestDto(BaseModel):
     country_allocations: Optional[Dict[str, int]] = None
     location_allocations: Optional[Union[List[Dict[str, Any]], Dict[str, Any]]] = None
     city: Optional[str] = "Medellín"
-    limit: Optional[int] = 10
+    limit: Optional[int] = 25
     tier: Optional[int] = 2
     currency: Optional[str] = None
     segment: Optional[str] = None
@@ -140,6 +140,7 @@ class RequestDto(BaseModel):
     directionality: Optional[str] = "vendor_to_clients"
     rfq_specifications: Optional[str] = None
     geographic_scope: Optional[str] = "metro_area"
+    website_filter: Optional[str] = None
 
 class CreateOrderRequest(BaseModel):
     client: ClientDto
@@ -963,9 +964,14 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
     """
     ai_agent_rate_limiter.check_rate_limit(request, endpoint_name="create_order")
 
-    limit = payload.request.limit or 10
-    if limit < 1 or limit > 1000:
-        raise HTTPException(status_code=400, detail="Requested lead limit must be between 1 and 1000.")
+    from src.application.services.runtime_settings_service import RuntimeSettingsService
+    min_order_leads = int(RuntimeSettingsService.get_instance(sql_adapter).get("min_order_leads", 25))
+    limit = payload.request.limit if payload.request.limit is not None else min_order_leads
+    if limit < min_order_leads or limit > 1000:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Requested lead limit must be between {min_order_leads} and 1000.",
+        )
 
     # Contact Info Validations
     clean_name = (payload.client.name or "").strip()
@@ -1162,6 +1168,14 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
             delivery_sample_teaser=masked_samples,
             delivery_total_qualified=0,
         )
+
+        # Persist explicit digital-presence filter (if provided) inside order metrics without schema migration
+        req_wf = str(payload.request.website_filter or "").strip().lower()
+        if req_wf in ("no_website_only", "require_website") and hasattr(sql_adapter, "update_telemetry"):
+            try:
+                sql_adapter.update_telemetry(order["order_id"], {"website_filter": req_wf})
+            except Exception:
+                pass
 
         stream_token = generate_order_stream_token(order["order_id"], client_email_clean)
 

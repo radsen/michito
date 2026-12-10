@@ -234,24 +234,37 @@ class WebhookAlertAdapter:
         audit_rating: str,
         token_counts: Optional[Dict[str, int]] = None,
         currency: str = "COP",
+        gross_revenue_local: Optional[float] = None,
     ) -> bool:
         """
         Dispatches unit economics and profitability audit events to #michito-alerts.
-        Calculates: Gross Revenue - Total Variable Cost = Net Contribution Margin.
+        Calculates: Gross Revenue (COP) - Total Variable Cost (COP) = Net Contribution Margin (COP),
+        while displaying local billed currency (DOP / USD) alongside the TRM-converted COP value.
         """
         dest_url = self.webhook_url
         now = datetime.now(timezone.utc)
         raw_env = (os.environ.get("ENVIRONMENT") or "development").upper()
 
+        curr_upper = (currency or "COP").upper()
         total_variable_cost_cop = sum(variable_costs.values())
         net_margin_cop = gross_revenue_cop - total_variable_cost_cop
         margin_pct = (net_margin_cop / gross_revenue_cop * 100) if gross_revenue_cop > 0 else (0.0 if total_variable_cost_cop == 0 else -100.0)
 
+        if curr_upper == "DOP" and gross_revenue_local is not None:
+            revenue_display = f"RD$ {gross_revenue_local:,.2f} DOP (${gross_revenue_cop:,.0f} COP)"
+            breakdown_header = "FINANCIAL BREAKDOWN (Normalized to COP | Billed in DOP):"
+        elif curr_upper == "USD" and gross_revenue_local is not None:
+            revenue_display = f"${gross_revenue_local:,.2f} USD (${gross_revenue_cop:,.0f} COP)"
+            breakdown_header = "FINANCIAL BREAKDOWN (Normalized to COP | Billed in USD):"
+        else:
+            revenue_display = f"${gross_revenue_cop:,.0f} COP"
+            breakdown_header = "FINANCIAL BREAKDOWN (COP):"
+
         # Country flag mapping
         c_flag = "🇨🇴"
-        if "republica dominicana" in location_display.lower() or "santo domingo" in location_display.lower() or " DO" in location_display:
+        if "republica dominicana" in location_display.lower() or "santo domingo" in location_display.lower() or " DO" in location_display or "(DO)" in location_display:
             c_flag = "🇩🇴"
-        elif "ecuador" in location_display.lower() or "quito" in location_display.lower() or "guayaquil" in location_display.lower() or " EC" in location_display:
+        elif "ecuador" in location_display.lower() or "quito" in location_display.lower() or "guayaquil" in location_display.lower() or " EC" in location_display or "(EC)" in location_display:
             c_flag = "🇪🇨"
 
         cost_breakdown_lines = []
@@ -267,8 +280,8 @@ class WebhookAlertAdapter:
             f"• Location: {location_display}\n"
             f"• Verified Yield: {yield_count} qualified leads\n"
             f"• Order Status: {status}\n\n"
-            f"FINANCIAL BREAKDOWN ({currency}):\n"
-            f"• Gross Revenue: ${gross_revenue_cop:,.0f} COP\n"
+            f"{breakdown_header}\n"
+            f"• Gross Revenue: {revenue_display}\n"
             f"{cost_breakdown_text}\n"
             f"----------------------------------------\n"
             f"• Total Variable Cost: ${total_variable_cost_cop:,.2f} COP\n"
@@ -276,7 +289,7 @@ class WebhookAlertAdapter:
             f"• Audit Rating: {audit_rating}"
         )
 
-        logger.info(f"[FinancialAlert] [{audit_rating}] Order: {order_id} | Revenue: ${gross_revenue_cop:,.0f} | Cost: ${total_variable_cost_cop:,.2f} | Margin: ${net_margin_cop:,.2f} ({margin_pct:.1f}%)")
+        logger.info(f"[FinancialAlert] [{audit_rating}] Order: {order_id} | Revenue: {revenue_display} | Cost: ${total_variable_cost_cop:,.2f} COP | Margin: ${net_margin_cop:,.2f} COP ({margin_pct:.1f}%)")
 
         if not dest_url or os.environ.get("ENVIRONMENT") == "test" or os.environ.get("TESTING") == "1":
             return False
@@ -295,7 +308,7 @@ class WebhookAlertAdapter:
                                 {"name": "Query", "value": (query)[:250], "inline": False},
                                 {"name": "Location / Yield", "value": f"{location_display} ({yield_count} leads)", "inline": True},
                                 {"name": "Status", "value": status, "inline": True},
-                                {"name": "Gross Revenue", "value": f"${gross_revenue_cop:,.0f} COP", "inline": True},
+                                {"name": "Gross Revenue", "value": revenue_display, "inline": True},
                                 {"name": "Total Variable Cost", "value": f"${total_variable_cost_cop:,.2f} COP", "inline": True},
                                 {"name": "Net Contribution Margin", "value": f"${net_margin_cop:,.2f} COP ({margin_pct:.1f}%)", "inline": True},
                                 {"name": "Cost Detail", "value": cost_breakdown_text[:1000] if cost_breakdown_text else "None", "inline": False},
@@ -317,6 +330,8 @@ class WebhookAlertAdapter:
                     "query": query,
                     "location": location_display,
                     "yield_count": yield_count,
+                    "currency": curr_upper,
+                    "gross_revenue_local": gross_revenue_local if gross_revenue_local is not None else gross_revenue_cop,
                     "gross_revenue_cop": gross_revenue_cop,
                     "variable_costs": variable_costs,
                     "total_variable_cost_cop": total_variable_cost_cop,

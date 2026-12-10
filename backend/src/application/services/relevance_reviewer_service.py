@@ -104,6 +104,7 @@ class RelevanceReviewerService:
         batch_size: int = 12,
         max_llm_calls: int = 40,
         calls_used_so_far: int = 0,
+        website_filter: str = "any",
     ) -> Dict[str, Any]:
         """
         Reviews a batch of candidate companies against the buyer's intent contract.
@@ -208,6 +209,7 @@ class RelevanceReviewerService:
                     keywords_include=keywords_include or [],
                     min_confidence=min_confidence,
                     require_evidence=require_evidence,
+                    website_filter=website_filter,
                 )
                 calls_count += calls_made
                 total_prompt_tokens += usage.get("prompt_tokens", 0)
@@ -320,15 +322,27 @@ class RelevanceReviewerService:
         ciiu_code = getattr(ciiu_obj, "code", None) or c.get("ciiu_code") or ""
         ciiu_desc = getattr(ciiu_obj, "description", None) or c.get("ciiu_description") or ""
         contracts = c.get("contracts_data") if isinstance(c.get("contracts_data"), dict) else {}
-        contract_obj = (
-            c.get("contract_object")
-            or c.get("declared_activity")
-            or c.get("economic_activity")
-            or contracts.get("latest_contract_object")
-            or contracts.get("contract_object")
-            or c.get("sector")
-            or ""
-        )
+        activity_parts: List[str] = []
+        for raw_part in (
+            c.get("declared_activity"),
+            c.get("activity_description"),
+            c.get("economic_activity"),
+            c.get("sector_macro"),
+            c.get("sector"),
+            c.get("contract_object"),
+            contracts.get("latest_contract_object"),
+            contracts.get("contract_object"),
+        ):
+            txt = str(raw_part or "").strip()
+            if txt and txt.lower() not in (
+                "operación exclusivamente privada",
+                "operacion exclusivamente privada",
+                "sin contratos públicos recientes",
+                "contratista adjudicado dgcp",
+                "contratista adjudicado sercop",
+            ) and txt not in activity_parts:
+                activity_parts.append(txt)
+        contract_obj = " | ".join(activity_parts)
         return {
             "id": idx,
             "name": c.get("company_name") or "",
@@ -352,16 +366,26 @@ class RelevanceReviewerService:
         min_confidence: int,
         require_evidence: bool,
         keywords_include: Optional[List[str]] = None,
+        website_filter: str = "any",
     ) -> Tuple[Optional[Dict[int, Dict[str, Any]]], List[str], List[str], Dict[str, int], int]:
         cand_payload = [self._build_candidate_evidence(idx, c) for idx, c in enumerate(chunk)]
 
-        evidence_rule = (
-            "STRICT EVIDENCE POLICY: If a company has a generic/vague name, generic CIIU (4690, 7020, or empty), "
-            "AND lacks affirmative website text or contract evidence confirming it matches the target intent, "
-            "you MUST set keep=false with confidence <= 55 and explain that evidence is insufficient."
-            if require_evidence
-            else "Evaluate best available signals including company name, CIIU, website, and contracts."
-        )
+        if website_filter == "no_website_only":
+            evidence_rule = (
+                "NO-WEBSITE PROSPECTING MODE: The buyer is specifically looking for ACTIVE private companies "
+                "that DO NOT have a website (e.g. to pitch website creation or digital marketing). "
+                "DO NOT reject companies for lacking a website, lacking website_snippet, or using @gmail/@hotmail. "
+                "Evaluate sector/business fit strictly from legal name, CIIU/declared activity, contract_or_activity, "
+                "or Google Maps category. Reject ONLY public government agencies/ministries or clear sector contradictions."
+            )
+        elif require_evidence:
+            evidence_rule = (
+                "STRICT EVIDENCE POLICY: If a company has a generic/vague name, generic CIIU (4690, 7020, or empty), "
+                "AND lacks affirmative website text or contract evidence confirming it matches the target intent, "
+                "you MUST set keep=false with confidence <= 55 and explain that evidence is insufficient."
+            )
+        else:
+            evidence_rule = "Evaluate best available signals including company name, CIIU, website, and contracts."
 
         system_instruction = (
             "You are Michito AI Senior B2B Relevance Auditor. Your job is to guarantee 95-98% industry relevance "

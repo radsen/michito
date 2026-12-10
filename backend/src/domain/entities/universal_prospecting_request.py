@@ -77,6 +77,7 @@ class UniversalProspectingRequest:
     # Bidirectional Commercial Intent
     directionality: SearchDirectionality = SearchDirectionality.VENDOR_TO_CLIENTS
     rfq_specifications: Optional[str] = None
+    website_filter: str = "any"  # "any" | "no_website_only" | "require_website"
 
     # Optional Preset Linkage (For demonstration case studies / template examples)
     preset_id: Optional[str] = None
@@ -97,6 +98,7 @@ class UniversalProspectingRequest:
             "total_leads": self.total_leads,
             "directionality": self.directionality.value if isinstance(self.directionality, SearchDirectionality) else str(self.directionality),
             "rfq_specifications": self.rfq_specifications,
+            "website_filter": self.website_filter,
             "preset_id": self.preset_id,
             "min_revenue_cop": self.min_revenue_cop,
         }
@@ -141,6 +143,7 @@ class UniversalProspectingRequest:
             total_leads=int(data.get("total_leads") or data.get("limit") or 25),
             directionality=directionality,
             rfq_specifications=data.get("rfq_specifications"),
+            website_filter=str(data.get("website_filter") or "any"),
             preset_id=data.get("preset_id") or data.get("campaign_id"),
             min_revenue_cop=data.get("min_revenue_cop"),
         )

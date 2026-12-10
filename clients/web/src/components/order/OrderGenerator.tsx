@@ -548,13 +548,14 @@ export const OrderGenerator: React.FC = () => {
   const handleLocationsChange = (newLocations: LocationAllocationPayload[]) => {
     setLocationAllocations(newLocations);
     const sum = newLocations.reduce((acc, curr) => acc + curr.allocated_leads, 0);
-    if (sum > 0 && sum !== volume) {
-      dispatch(setVolume(sum));
+    const clampedSum = Math.max(25, Math.min(1000, sum || 25));
+    if (clampedSum !== volume) {
+      dispatch(setVolume(clampedSum));
     }
   };
 
   const handleTotalVolumeChange = (newTotal: number) => {
-    dispatch(setVolume(newTotal));
+    dispatch(setVolume(Math.max(25, Math.min(1000, newTotal || 25))));
   };
 
   const handleProfileIntent = async (overrideQuery?: string) => {
@@ -600,7 +601,7 @@ export const OrderGenerator: React.FC = () => {
               country: res.country || "CO",
               region: res.city,
               city: res.city,
-              allocated_leads: res.recommended_limit || 25,
+              allocated_leads: Math.max(25, res.recommended_limit || 25),
             },
           ]);
         }
@@ -614,7 +615,7 @@ export const OrderGenerator: React.FC = () => {
           ? res.recommended_tier
           : 2) as 1 | 2 | 3;
         dispatch(setTier(safeTier));
-        dispatch(setVolume(res.recommended_limit || 25));
+        dispatch(setVolume(Math.max(25, res.recommended_limit || 25)));
       }
     } catch (err: any) {
       console.warn("AI Intent discovery error:", err);
@@ -724,7 +725,7 @@ export const OrderGenerator: React.FC = () => {
           campaign_id: discoveryResult?.campaign_id || (selectedPresetId !== "custom" ? selectedPresetId : "universal_prospecting"),
           country: primaryCountry,
           city: primaryCity,
-          limit: volume,
+          limit: Math.max(25, volume),
           tier: tier,
           currency: currency,
           offer_description: offerDescription || undefined,
@@ -801,7 +802,7 @@ export const OrderGenerator: React.FC = () => {
           campaign_id: discoveryResult?.campaign_id || (selectedPresetId !== "custom" ? selectedPresetId : "universal_prospecting"),
           country: primaryCountry,
           city: primaryCity,
-          limit: volume,
+          limit: Math.max(25, volume),
           tier: tier,
           currency: currency,
           offer_description: offerDescription || undefined,

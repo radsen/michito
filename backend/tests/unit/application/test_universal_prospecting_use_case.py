@@ -272,7 +272,7 @@ def test_construction_materials_sector_scenario(mock_web_auditor, mock_contracts
     assert result["tier"] == 3
 
 
-def test_education_schools_scenario_without_ciiu_code(mock_web_auditor, mock_contracts_adapter):
+def test_education_schools_scenario_without_ciiu_code(mock_web_auditor, mock_contracts_adapter, tmp_path):
     """
     Scenario C: Education & School IDs (Chiketto) - Without CIIU code
     Sells PVC student IDs, credentialing and school accessories to schools in Medellín.
@@ -280,12 +280,15 @@ def test_education_schools_scenario_without_ciiu_code(mock_web_auditor, mock_con
     Verifies that the engine infers Education CIIU 8530, qualifies schools, and never fails.
     """
     from src.adapters.registries.colombia.secop_harvester_adapter import SecopHarvesterAdapter
+    from deduplication_ledger import DeduplicationLedger
     from unittest.mock import patch
 
     with patch.object(SecopHarvesterAdapter, "_execute_soda_request", return_value=[]):
         harvester = SecopHarvesterAdapter()
+        isolated_ledger = DeduplicationLedger(ledger_path=str(tmp_path / "schools_ledger.json"))
         use_case = GenerateProspectsUseCase(
             harvester_co=harvester,
+            ledger=isolated_ledger,
             web_auditor=mock_web_auditor,
             contracts_adapter=mock_contracts_adapter,
             verify_mx_fn=lambda email: (True, "mail.sanignacio.edu.co"),

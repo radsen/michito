@@ -127,7 +127,7 @@ export const pricingSlice = createSlice({
       Object.assign(state, calc);
     },
     setVolume: (state, action: PayloadAction<number>) => {
-      state.volume = action.payload;
+      state.volume = Math.max(25, Math.min(1000, Math.round(action.payload || 25)));
       const calc = calculatePricing(state.tier, state.volume, state.currency, state.partnerDiscountRate, state.trmRates, state.catalogTierPrices, state.catalogDiscounts);
       Object.assign(state, calc);
     },

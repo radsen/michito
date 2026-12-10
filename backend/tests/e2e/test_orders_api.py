@@ -26,7 +26,7 @@ class TestOrdersApi(unittest.TestCase):
                 "campaign_id": "tinkko_enterprise_offices",
                 "country": "CO",
                 "city": "Medellín",
-                "limit": 10
+                "limit": 25
             }
         }
 
@@ -69,7 +69,7 @@ class TestOrdersApi(unittest.TestCase):
         # 1. Create order
         payload = {
             "client": {"name": "Webhook Buyer", "email": "wh_buyer@test.com"},
-            "request": {"campaign_id": "hebi", "city": "Bogotá", "limit": 10}
+            "request": {"campaign_id": "hebi", "city": "Bogotá", "limit": 25}
         }
         res_post = self.client.post("/api/v1/orders", json=payload)
         self.assertEqual(res_post.status_code, 201)
@@ -133,7 +133,7 @@ class TestOrdersApi(unittest.TestCase):
                 "campaign_id": "tinkko_enterprise_offices",
                 "country": "CO",
                 "city": "Medellín",
-                "limit": 10
+                "limit": 25
             }
         }
         res_order = self.client.post("/api/v1/orders", json=payload)
@@ -262,7 +262,7 @@ class TestOrdersApi(unittest.TestCase):
                 "campaign_id": "tinkko_enterprise_offices",
                 "country": "CO",
                 "city": "Antioquia",
-                "limit": 10,
+                "limit": 25,
                 "exclusions": ["hebisend.com", "900123456", "competitor.co"]
             }
         }
@@ -293,7 +293,7 @@ class TestOrdersApi(unittest.TestCase):
                 "campaign_id": "eventos_ferias_b2b",
                 "country": "MULTI",
                 "city": "Medellín, Santo Domingo, Quito",
-                "limit": 20,
+                "limit": 25,
                 "country_allocations": {"CO": 10, "DO": 6, "EC": 4}
             }
         }
@@ -324,7 +324,7 @@ class TestOrdersApi(unittest.TestCase):
                 "campaign_id": "tinkko_ec_offices",
                 "country": "EC",
                 "city": "Quito",
-                "limit": 15
+                "limit": 25
             }
         }
         res = self.client.post("/api/v1/orders", json=payload)
@@ -392,7 +392,7 @@ class TestOrdersApi(unittest.TestCase):
                 "campaign_id": "universal_prospecting",
                 "offer_description": "Soluciones de empaques biodegradables para cadenas de alimentos",
                 "city": "Bogotá",
-                "limit": 10,
+                "limit": 25,
             }
         }
         res_post = self.client.post("/api/v1/orders", json=payload)
@@ -496,7 +496,7 @@ class TestOrdersApi(unittest.TestCase):
         # 1. Create Order
         payload = {
             "client": {"name": "Slack Rerun User", "email": "slack@rerun.com"},
-            "request": {"campaign_id": "universal_prospecting", "city": "Medellín", "limit": 10}
+            "request": {"campaign_id": "universal_prospecting", "city": "Medellín", "limit": 25}
         }
         res_post = self.client.post("/api/v1/orders", json=payload)
         self.assertEqual(res_post.status_code, 201)
@@ -527,7 +527,7 @@ class TestOrdersApi(unittest.TestCase):
         # 1. Name too short
         bad_name_payload = {
             "client": {"name": "A", "email": "valid@email.com"},
-            "request": {"campaign_id": "universal_prospecting", "limit": 10}
+            "request": {"campaign_id": "universal_prospecting", "limit": 25}
         }
         res_bad_name = self.client.post("/api/v1/orders", json=bad_name_payload)
         self.assertEqual(res_bad_name.status_code, 400)
@@ -536,7 +536,7 @@ class TestOrdersApi(unittest.TestCase):
         # 2. Invalid email format
         bad_email_payload = {
             "client": {"name": "Valid Name", "email": "invalid-email-string"},
-            "request": {"campaign_id": "universal_prospecting", "limit": 10}
+            "request": {"campaign_id": "universal_prospecting", "limit": 25}
         }
         res_bad_email = self.client.post("/api/v1/orders", json=bad_email_payload)
         self.assertEqual(res_bad_email.status_code, 400)
@@ -545,7 +545,7 @@ class TestOrdersApi(unittest.TestCase):
         # 3. Invalid phone format (< 7 digits)
         bad_phone_payload = {
             "client": {"name": "Valid Name", "email": "valid@email.com", "phone": "123"},
-            "request": {"campaign_id": "universal_prospecting", "limit": 10}
+            "request": {"campaign_id": "universal_prospecting", "limit": 25}
         }
         res_bad_phone = self.client.post("/api/v1/orders", json=bad_phone_payload)
         self.assertEqual(res_bad_phone.status_code, 400)
@@ -558,7 +558,7 @@ class TestOrdersApi(unittest.TestCase):
         }
         res_bad_limit = self.client.post("/api/v1/orders", json=bad_limit_payload)
         self.assertEqual(res_bad_limit.status_code, 400)
-        self.assertIn("between 1 and 1000", res_bad_limit.json()["detail"])
+        self.assertIn("between 25 and 1000", res_bad_limit.json()["detail"])
 
 if __name__ == "__main__":
     unittest.main()

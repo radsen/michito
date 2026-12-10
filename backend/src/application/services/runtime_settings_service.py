@@ -162,6 +162,22 @@ DEFAULT_RUNTIME_SETTINGS: Dict[str, Dict[str, Any]] = {
         "category": "sourcing",
         "description": "Human-approved kill switch allowing Google Places calls beyond the free daily/monthly cap in Production (default False = $0.00 hard stop).",
     },
+    "min_order_leads": {
+        "value": 25,
+        "type": "int",
+        "category": "pricing",
+        "description": "Minimum requested lead volume per order (prevents micro-query courtesy farming).",
+        "min": 1,
+        "max": 100,
+    },
+    "courtesy_max_per_client_30d": {
+        "value": 1,
+        "type": "int",
+        "category": "pricing",
+        "description": "Maximum free courtesy_delivered micro-batches (1-2 leads) allowed per client email in a rolling 30-day window.",
+        "min": 0,
+        "max": 10,
+    },
 }
 
 

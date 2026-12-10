@@ -80,7 +80,7 @@ def test_order_creation_accepts_asynchronous_intake_without_blocking_422(api_cli
         "request": {
             "city": "Santo Domingo",
             "country": "DO",
-            "limit": 10,
+            "limit": 25,
             "currency": "DOP",
             "sector": "Construcción",
         },

@@ -336,6 +336,23 @@ class OrderWorkerDaemon:
                 exec_kwargs["directionality"] = req.get("directionality")
             if req.get("rfq_specifications"):
                 exec_kwargs["rfq_specifications"] = req.get("rfq_specifications")
+
+            from src.application.services.brief_parser_service import detect_website_filter
+            order_metrics = order.get("metrics") or {}
+            order_telem = order_metrics.get("telemetry") if isinstance(order_metrics, dict) else {}
+            explicit_wf = str(
+                req.get("website_filter")
+                or (order_metrics.get("website_filter") if isinstance(order_metrics, dict) else None)
+                or (order_telem.get("website_filter") if isinstance(order_telem, dict) else None)
+                or ""
+            ).strip().lower()
+            detected_wf = detect_website_filter(
+                " ".join(filter(None, [req.get("offer_description"), req.get("rfq_specifications")]))
+            )
+            if explicit_wf in ("no_website_only", "require_website"):
+                exec_kwargs["website_filter"] = explicit_wf
+            elif detected_wf != "any":
+                exec_kwargs["website_filter"] = detected_wf
             
             # Country-agnostic geographic scope detection and national elevation
             from src.application.services.location_taxonomy_service import is_national_scope_request
@@ -564,17 +581,62 @@ class OrderWorkerDaemon:
                 currency = job_result.get("currency", "COP")
 
             partner_ref = order.get("referral_partner") or (order.get("client") or {}).get("referral_partner")
+            client_email_for_cap = (order.get("client") or {}).get("email") or ""
+            allow_courtesy = True
+            try:
+                from src.application.services.runtime_settings_service import RuntimeSettingsService
+                courtesy_cap = int(RuntimeSettingsService.get_instance(self.order_repository).get("courtesy_max_per_client_30d", 1))
+                if courtesy_cap <= 0:
+                    allow_courtesy = False
+                elif client_email_for_cap and hasattr(self.order_repository, "count_recent_courtesy_orders"):
+                    recent_courtesy = self.order_repository.count_recent_courtesy_orders(client_email_for_cap, days=30)
+                    if recent_courtesy >= courtesy_cap:
+                        allow_courtesy = False
+                        print(
+                            f"[WorkerDaemon] [AntiAbuse] Client {client_email_for_cap} already received "
+                            f"{recent_courtesy}/{courtesy_cap} courtesy gifts in last 30d; billing standard quote."
+                        )
+            except Exception as cap_err:
+                print(f"[WorkerDaemon] [WARN] Courtesy cap check skipped: {cap_err}")
+
             total_price_cents = calculate_lead_pricing(
                 total_qualified=total_qualified,
                 tier=tier,
                 currency=currency,
                 partner_id=partner_ref,
+                allow_courtesy=allow_courtesy,
             )
 
-            # Unit Economics & Financial Telemetry Accumulator
-            gross_revenue_cop = float(total_price_cents // 100) if total_price_cents > 0 else 0.0
+            # Unit Economics & Financial Telemetry Accumulator (always normalized to COP via live TRM)
+            gross_revenue_local = (total_price_cents / 100.0) if total_price_cents > 0 else 0.0
+            fx_rate_to_cop = 1.0
+            if gross_revenue_local > 0 and currency != "COP":
+                try:
+                    from src.domain.services.trm_service import TrmExchangeRateService
+                    fx_info = TrmExchangeRateService.get_instance().convert(
+                        amount=gross_revenue_local,
+                        from_currency=currency,
+                        to_currency="COP",
+                    )
+                    gross_revenue_cop = float(fx_info.get("amount_in_cop") or 0.0)
+                    fx_rate_to_cop = float(fx_info.get("rate_used") or 1.0)
+                except Exception as fx_err:
+                    print(f"[WorkerDaemon] [WARN] TRM conversion failed for {currency}->COP ({fx_err}); using baseline rate.")
+                    fallback_rates = {"USD": 4150.0, "DOP": 68.6, "COP": 1.0}
+                    fx_rate_to_cop = fallback_rates.get(currency, 1.0)
+                    gross_revenue_cop = round(gross_revenue_local * fx_rate_to_cop, 2)
+            else:
+                gross_revenue_cop = float(gross_revenue_local)
+
+            if currency == "DOP":
+                quote_display = f"RD$ {gross_revenue_local:,.2f} DOP (~${gross_revenue_cop:,.0f} COP)"
+            elif currency == "USD":
+                quote_display = f"${gross_revenue_local:,.2f} USD (~${gross_revenue_cop:,.0f} COP)"
+            else:
+                quote_display = f"${gross_revenue_cop:,.0f} COP"
+
             brief_tokens_cop = float((req.get("token_usage") or {}).get("cost_cop", 0.0))
-            smart_gate_cost_cop = float(gate_stats.get("cost_cop", 0.0))
+            reviewer_cost_cop = float((job_result.get("relevance_audit") or {}).get("llm_cost_cop", 0.0))
 
             # Wompi gateway fee: $1,071 COP fixed + 2.9% + 19% IVA on the fee (0 COP if courtesy)
             if gross_revenue_cop > 0:
@@ -587,7 +649,7 @@ class OrderWorkerDaemon:
 
             variable_costs = {
                 "gemini_brief_parsing_cop": round(brief_tokens_cop, 2),
-                "gemini_smart_gate_cop": round(smart_gate_cost_cop, 2),
+                "gemini_relevance_reviewer_cop": round(reviewer_cost_cop, 2),
                 "wompi_gateway_fee_cop": wompi_gateway_fee_cop,
                 "omnichannel_delivery_cop": delivery_cost_cop,
             }
@@ -597,19 +659,21 @@ class OrderWorkerDaemon:
 
             if gross_revenue_cop == 0:
                 audit_rating = "[DEFICIT - COURTESY GIFT]"
-            elif total_qualified < 25:
-                audit_rating = "[LOW MARGIN WARNING - Sub-25 Yield]"
-            elif margin_pct >= 85:
-                audit_rating = "[PROFITABLE]"
+            elif margin_pct >= 80:
+                audit_rating = "[PROFITABLE - Sub-25 Yield]" if total_qualified < 25 else "[PROFITABLE]"
+            elif margin_pct > 0:
+                audit_rating = "[LOW MARGIN WARNING]"
             else:
                 audit_rating = "[DEFICIT]"
 
             job_result["financial_telemetry"] = {
-                "gross_revenue_cop": gross_revenue_cop,
+                "gross_revenue_local": round(gross_revenue_local, 2),
+                "gross_revenue_cop": round(gross_revenue_cop, 2),
+                "fx_rate_to_cop": fx_rate_to_cop,
                 "variable_costs": variable_costs,
-                "total_variable_cost_cop": total_variable_cost_cop,
-                "net_contribution_margin_cop": net_margin_cop,
-                "margin_percentage": margin_pct,
+                "total_variable_cost_cop": round(total_variable_cost_cop, 2),
+                "net_contribution_margin_cop": round(net_margin_cop, 2),
+                "margin_percentage": round(margin_pct, 2),
                 "audit_rating": audit_rating,
                 "currency": currency,
             }
@@ -669,11 +733,19 @@ class OrderWorkerDaemon:
                 job_result["pdf_download_url"] = pdf_url
                 print(f"[WorkerDaemon] [PDF] PDF Dossier Stored: {pdf_uri}")
 
-            self.order_repository.complete_order(
-                order_id=order_id,
-                job_result=job_result,
-                amount_in_cents=total_price_cents
-            )
+            try:
+                self.order_repository.complete_order(
+                    order_id=order_id,
+                    job_result=job_result,
+                    amount_in_cents=total_price_cents,
+                    allow_courtesy=allow_courtesy,
+                )
+            except TypeError:
+                self.order_repository.complete_order(
+                    order_id=order_id,
+                    job_result=job_result,
+                    amount_in_cents=total_price_cents,
+                )
 
             # Trigger buyer notification (Email + WhatsApp)
             if hasattr(self.order_repository, "get_order"):
@@ -683,11 +755,12 @@ class OrderWorkerDaemon:
                         from src.adapters.delivery.omnichannel_delivery_adapter import OmnichannelDeliveryAdapter
                         delivery_adapter = OmnichannelDeliveryAdapter()
                         verified_count = job_result.get("total_qualified", 0)
-                        if 1 <= verified_count < 3:
+                        is_actual_courtesy = bool(allow_courtesy and 1 <= verified_count < 3) or fresh_order.get("status") == "courtesy_delivered"
+                        if is_actual_courtesy:
                             # Low Yield Courtesy Gift ($0 charge, single email with downloads/attachments)
                             delivery_adapter.send_courtesy_gift_notification(fresh_order)
                             print(f"[WorkerDaemon] Dispatched single courtesy gift email for `{order_id}` ({verified_count} leads).")
-                        elif verified_count >= 3:
+                        elif verified_count >= 1:
                             # Standard Yield Fair-Price Quote (Quote email without files)
                             delivery_adapter.send_ready_for_review_notification(fresh_order)
                             print(f"[WorkerDaemon] Dispatched review quote notification for `{order_id}` ({verified_count} leads).")
@@ -706,7 +779,7 @@ class OrderWorkerDaemon:
                         "campaign": campaign_id,
                         "city": city,
                         "qualified_leads": job_result.get("total_qualified", 0),
-                        "total_quote": f"${total_price_cents // 100:,.0f} COP",
+                        "total_quote": quote_display,
                     }
                 )
 
@@ -725,11 +798,12 @@ class OrderWorkerDaemon:
                     yield_count=total_qualified,
                     audit_rating=audit_rating,
                     currency=currency,
+                    gross_revenue_local=gross_revenue_local,
                 )
 
             print(f"[WorkerDaemon] [OK] Order `{order_id}` completed successfully in {elapsed:.2f}s!")
             print(f"               Qualified Leads: {job_result.get('total_qualified', 0)}")
-            print(f"               Status: awaiting_payment (Quote: ${total_price_cents // 100:,.0f} COP)")
+            print(f"               Status: awaiting_payment (Quote: {quote_display})")
             print(f"               Ready for buyer review and Wompi unlock.\n")
             return True
 

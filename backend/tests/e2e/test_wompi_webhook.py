@@ -20,7 +20,7 @@ class TestWompiWebhook(unittest.TestCase):
         # 1. Create order
         payload = {
             "client": {"name": "Webhook Buyer", "email": "wh_buyer_invalid@test.com"},
-            "request": {"campaign_id": "tinkko_enterprise_offices", "city": "Medellín", "limit": 10}
+            "request": {"campaign_id": "tinkko_enterprise_offices", "city": "Medellín", "limit": 25}
         }
         res_post = self.client.post("/api/v1/orders", json=payload)
         self.assertEqual(res_post.status_code, 201)
@@ -49,7 +49,7 @@ class TestWompiWebhook(unittest.TestCase):
         # 1. Create order
         payload = {
             "client": {"name": "Webhook Buyer", "email": "wh_buyer_idemp@test.com", "phone": "555-1234"},
-            "request": {"campaign_id": "tinkko_enterprise_offices", "city": "Medellín", "limit": 10}
+            "request": {"campaign_id": "tinkko_enterprise_offices", "city": "Medellín", "limit": 25}
         }
         res_post = self.client.post("/api/v1/orders", json=payload)
         self.assertEqual(res_post.status_code, 201)

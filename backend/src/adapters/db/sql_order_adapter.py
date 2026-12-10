@@ -781,7 +781,9 @@ class SqlOrderAdapter:
                     "address": lead.address,
                     "ciiu_code": lead.ciiu_code,
                     "sector_macro": lead.sector_macro,
+                    "sector": lead.sector_macro or "",
                     "activity_description": lead.activity_description,
+                    "declared_activity": lead.activity_description or "",
                     "segment_name": lead.segment_name,
                     "revenue_bracket": lead.revenue_bracket,
                     "employees_bracket": lead.employees_bracket,
@@ -803,12 +805,37 @@ class SqlOrderAdapter:
                     break
             return results
 
+    def count_recent_courtesy_orders(self, client_email: str, days: int = 30) -> int:
+        """
+        Counts how many free courtesy_delivered micro-batch orders a client email has received
+        within a rolling window (default 30 days) to prevent courtesy-gift farming.
+        """
+        clean_email = (client_email or "").strip().lower()
+        if not clean_email:
+            return 0
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
+        with self._get_session() as session:
+            q = (
+                session.query(OrderModel)
+                .join(ClientModel, OrderModel.client_id == ClientModel.client_id)
+                .filter(
+                    func.lower(ClientModel.email) == clean_email,
+                    OrderModel.created_at >= cutoff,
+                    or_(
+                        OrderModel.status == "courtesy_delivered",
+                        func.upper(OrderModel.payment_status) == "COURTESY_FREE",
+                    ),
+                )
+            )
+            return int(q.count())
+
     def complete_order(
         self,
         order_id: str,
         worker_result: Optional[Dict[str, Any]] = None,
         amount_in_cents: int = 0,
         job_result: Optional[Dict[str, Any]] = None,
+        allow_courtesy: bool = True,
     ) -> bool:
         """
         Completes the order:
@@ -907,7 +934,7 @@ class SqlOrderAdapter:
             order_obj.verified_yield = verified_count
 
             is_payment_approved = (order_obj.payment_status or "").lower() in ("approved", "paid") or order_obj.status == "paid"
-            is_courtesy_gift = (verified_count < 3 and verified_count > 0)
+            is_courtesy_gift = bool(allow_courtesy and verified_count < 3 and verified_count > 0)
 
             if is_payment_approved:
                 order_obj.status = "paid"

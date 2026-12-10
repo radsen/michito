@@ -620,11 +620,21 @@ class GenerateProspectsUseCase:
         rfq_specifications: Optional[str] = None,
         geographic_scope: str = "metro_area",
         reviewer_rubric: Optional[Dict[str, Any]] = None,
+        website_filter: str = "any",
     ) -> Dict[str, Any]:
         print("=" * 80)
         print("[ENGINE] UNIVERSAL MULTI-COUNTRY B2B PROSPECTOR & INTENT ENGINE (MICHITO)")
         print(f"   Target Tier: Tier {tier} ({'Underwritten & EBITDA Solvency' if tier == 3 else 'Decision-Maker & Mobile' if tier == 2 else 'Base Directory'})")
         print("=" * 80)
+
+        from src.application.services.brief_parser_service import detect_website_filter
+        effective_website_filter = (
+            (universal_request.website_filter if universal_request and getattr(universal_request, "website_filter", "any") != "any" else None)
+            or (website_filter if website_filter in ("no_website_only", "require_website") else None)
+            or detect_website_filter(offer_description or rfq_specifications or "")
+        )
+        if effective_website_filter != "any":
+            print(f"[DIGITAL] Website Filter Mode: {effective_website_filter}")
 
         if tier == 3 and not self.underwriter:
             self.underwriter = UnderwriteLeadUseCase()
@@ -1598,14 +1608,19 @@ class GenerateProspectsUseCase:
                                 continue
 
                     # Deliverability Gate: DNS MX verification & Socket SMTP handshake
-                    if item.get("mx_host"):
+                    is_places_candidate = str(item.get("data_source") or "").startswith("GOOGLE_PLACES_")
+                    if effective_website_filter == "no_website_only" and is_places_candidate and not email and len(digits_phone) >= 7:
+                        # Active Google Maps business with verified phone and no website/email -> callable web-dev prospect
+                        email = "Contacto Directo Telefónico / WhatsApp"
+                        ok_mx, mx_host = True, "PHONE_VERIFIED_NO_WEB"
+                    elif item.get("mx_host"):
                         ok_mx, mx_host = True, item["mx_host"]
                     else:
                         ok_mx, mx_host = self.verify_mx_fn(email)
                     if not ok_mx:
                         continue
 
-                    if self.mailbox_verifier and tier >= 2:
+                    if self.mailbox_verifier and tier >= 2 and "@" in email:
                         try:
                             mb_status = self.mailbox_verifier.verify_email(email, mx_host=mx_host)
                             if mb_status == "invalid":
@@ -1613,8 +1628,8 @@ class GenerateProspectsUseCase:
                         except Exception:
                             pass
 
-                    is_corporate_domain = not any(
-                        pub in email for pub in ("@gmail.com", "@hotmail.com", "@yahoo.com", "@outlook.com")
+                    is_corporate_domain = ("@" in email) and not any(
+                        pub in email.lower() for pub in ("@gmail.com", "@hotmail.com", "@yahoo.com", "@outlook.com", "@live.com", "@icloud.com")
                     )
 
                     # Website Resolution & Quality Audit Gate
@@ -1632,14 +1647,14 @@ class GenerateProspectsUseCase:
                             item["website_url"] = ""
                             item["website_audit_status"] = "DISALLOWED_DOMAIN"
 
-                    if tier == 1:
+                    if tier == 1 and effective_website_filter == "any":
                         is_active_web = bool(candidate_url or is_corporate_domain)
                         audited_url = candidate_url or (f"https://{email.split('@')[1].strip()}" if is_corporate_domain and "@" in email else "No Disponible / Presencia Digital No Indexada")
                         audit_note = "Validado por Dominio Corporativo & MX" if is_active_web else "Sin portal web corporativo"
                     elif item.get("website_audit_status") == "ONLINE_ACTIVE_HTTP200" and candidate_url:
                         is_active_web, audited_url, audit_note = True, candidate_url, "Sitio Web Auditado y Activo HTTP 200"
                     else:
-                        is_places_url = str(item.get("data_source") or "").startswith("GOOGLE_PLACES_")
+                        is_places_url = is_places_candidate
                         audit_res = (
                             web_auditor.audit(candidate_url, company_name, trust_verified_url=True)
                             if is_places_url
@@ -1674,18 +1689,28 @@ class GenerateProspectsUseCase:
                                 item["phone"] = phone
                                 digits_phone = re.sub(r"\D", "", phone)
 
+                    # Country-Agnostic Digital Presence Filter Gate (no_website_only / require_website)
+                    if effective_website_filter == "no_website_only":
+                        if is_active_web:
+                            # Reject companies that already operate a live corporate website
+                            continue
+                        audited_url = "Sin Sitio Web Corporativo"
+                        audit_note = "Empresa Activa Sin Sitio Web Corporativo (Oportunidad Digital Verificada)"
+                    elif effective_website_filter == "require_website":
                         if not is_active_web:
-                            if tier == 3:
-                                continue
-                            # In Tier 2, if corporate domain and MX host are verified, validate via registry rather than discarding
-                            if is_corporate_domain and ok_mx:
-                                audited_url = candidate_url or f"https://{email.split('@')[1].strip()}"
-                                audit_note = "Validado por Registro Mercantil & Servidor MX"
-                            elif ok_mx and digits_phone and len(digits_phone) >= 7:
-                                audited_url = candidate_url if candidate_url and candidate_url != "No Provisto" else "No Disponible / Presencia Digital No Indexada"
-                                audit_note = "Validado por Registro Mercantil & Servidor MX (Sitio Web No Disponible / No Verificable)"
-                            else:
-                                continue
+                            continue
+                    elif not is_active_web and tier >= 2:
+                        if tier == 3:
+                            continue
+                        # In Tier 2, if corporate domain and MX host are verified, validate via registry rather than discarding
+                        if is_corporate_domain and ok_mx:
+                            audited_url = candidate_url or f"https://{email.split('@')[1].strip()}"
+                            audit_note = "Validado por Registro Mercantil & Servidor MX"
+                        elif ok_mx and digits_phone and len(digits_phone) >= 7:
+                            audited_url = candidate_url if candidate_url and candidate_url != "No Provisto" else "No Disponible / Presencia Digital No Indexada"
+                            audit_note = "Validado por Registro Mercantil & Servidor MX (Sitio Web No Disponible / No Verificable)"
+                        else:
+                            continue
 
                     # DANE / Regional Activity Classification
                     item_ciiu = item.get("ciiu_code")
@@ -1960,7 +1985,11 @@ class GenerateProspectsUseCase:
                         "revenue_bracket": rev_range,
                         "employees_bracket": emp_range,
                         "website_url": audited_url,
-                        "website_audit_status": "ONLINE_ACTIVE_HTTP200" if is_active_web else "OFFLINE_STATUTORY_ACTIVE",
+                        "website_audit_status": (
+                            "NO_WEBSITE_VERIFIED"
+                            if effective_website_filter == "no_website_only" and not is_active_web
+                            else ("ONLINE_ACTIVE_HTTP200" if is_active_web else "OFFLINE_STATUTORY_ACTIVE")
+                        ),
                         "website_audit_note": audit_note,
                         "decision_maker_name": rep_name,
                         "decision_maker_title": rep_title,
@@ -2164,9 +2193,10 @@ class GenerateProspectsUseCase:
                             reviewer_rubric={"must_be": rubric_must_be, "must_not_be": rubric_must_not_be},
                             min_confidence=rel_min_confidence,
                             borderline_low=hitl_borderline_low,
-                            require_evidence=rel_require_evidence and tier >= 2,
+                            require_evidence=rel_require_evidence and tier >= 2 and effective_website_filter != "no_website_only",
                             max_llm_calls=rel_max_llm_calls,
                             calls_used_so_far=relevance_audit["llm_calls"],
+                            website_filter=effective_website_filter,
                         )
 
                         stats = review_res.get("stats") or {}

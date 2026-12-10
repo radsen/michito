@@ -173,7 +173,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "tinkko_enterprise_offices",
                 "country": "CO",
                 "city": "Medellín",
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -188,7 +188,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "chiketto",
                 "country": "CO",
                 "city": "Bogotá",
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -203,7 +203,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "blueoil",
                 "country": "CO",
                 "city": "Medellín",
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -218,7 +218,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "facility_services_b2b",
                 "country": "CO",
                 "city": "Medellín",
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -233,7 +233,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "warehouse_aburra_norte",
                 "country": "CO",
                 "city": "Medellín",
-                "limit": 10,
+                "limit": 25,
                 "tier": 1
             }
         }
@@ -248,7 +248,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "hebi",
                 "country": "CO",
                 "city": "Bogotá",
-                "limit": 10,
+                "limit": 25,
                 "tier": 3
             }
         }
@@ -263,7 +263,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "eventos_ferias_b2b",
                 "country": "CO",
                 "country_allocations": {"CO": 4, "DO": 3, "EC": 3},
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -278,7 +278,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "tinkko_dr_offices",
                 "country": "DO",
                 "city": "Santo Domingo",
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -293,7 +293,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "tinkko_ec_offices",
                 "country": "EC",
                 "city": "Quito",
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -308,7 +308,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "alimentos_distribucion",
                 "country": "CO",
                 "location_allocations": {"Bogotá": 5, "Medellín": 5},
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -323,7 +323,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "materiales_construccion",
                 "country": "CO",
                 "location_allocations": {"Medellín": 5, "Barranquilla": 5},
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -339,7 +339,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "country": "CO",
                 "city": "Medellín",
                 "target_roles": ["Gerente General", "Director de Operaciones", "Jefe de Compras"],
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -356,7 +356,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "target_ciiu_codes": ["6201", "6202"],
                 "target_roles": ["CTO", "Director de Tecnología", "Gerente de Sistemas"],
                 "location_allocations": {"Bogotá": 5, "Medellín": 5},
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -371,7 +371,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "campaign_id": "tinkko_enterprise_offices",
                 "country": "CO",
                 "city": "Medellín",
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -411,7 +411,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "city": "Cali",
                 "target_sectors": ["Mantenimiento y Reparación de Mobiliario"],
                 "target_ciiu_codes": ["9524", "3100"],
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -433,7 +433,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "target_ciiu_codes": ["8521", "8530"],
                 "target_roles": ["Rector", "Director General", "Coordinador Administrativo"],
                 "keywords_include": ["colegios", "carnets estudiantiles"],
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }
@@ -483,7 +483,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                     {"country": "CO", "city": "Medellín", "allocated_leads": 5},
                     {"country": "EC", "city": "Quito", "allocated_leads": 5}
                 ],
-                "limit": 10,
+                "limit": 25,
                 "tier": 3  # Attempt Tier 3 on cross-border order
             }
         }
@@ -502,7 +502,7 @@ class TestEnterprise13Scenarios(unittest.TestCase):
                 "target_sectors": ["Salud y Dispositivos Médicos"],
                 "target_ciiu_codes": ["8610", "3250"],
                 "target_roles": ["Director Médico", "Gerente de Compras Hospitalarias"],
-                "limit": 10,
+                "limit": 25,
                 "tier": 2
             }
         }

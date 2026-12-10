@@ -99,7 +99,7 @@ def test_create_universal_order_with_location_allocations():
                 {"country": "CO", "region": "Antioquia", "city": "Medellín", "allocated_leads": 10},
                 {"country": "CO", "region": "Cundinamarca", "city": "Bogotá D.C.", "allocated_leads": 10},
             ],
-            "limit": 20,
+            "limit": 25,
             "tier": 2,
             "keywords_include": ["químicos", "materias primas"],
             "keywords_exclude": ["retail", "farmacias"],

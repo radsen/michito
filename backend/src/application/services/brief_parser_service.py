@@ -241,6 +241,44 @@ PROCUREMENT_ROLES = [
     "Gerente de Operaciones",
 ]
 
+NO_WEBSITE_TRIGGERS = (
+    "sin pagina web", "sin página web", "sin sitio web", "sin web",
+    "no tienen pagina web", "no tienen página web", "no tienen sitio web",
+    "no tiene pagina web", "no tiene página web", "no tiene sitio web",
+    "no tengan pagina web", "no tengan página web", "no tengan sitio web",
+    "sin presencia web", "sin portal web", "sin dominio propio",
+    "without a website", "without website", "no website",
+    "don't have a website", "do not have a website", "dont have a website",
+)
+
+REQUIRE_WEBSITE_TRIGGERS = (
+    "con pagina web", "con página web", "con sitio web",
+    "with a website", "with website", "tengan pagina web", "tengan página web",
+)
+
+WEBSITE_FILTER_META_STOPWORDS = {
+    "pagina", "página", "paginas", "páginas", "sitio", "sitios",
+    "web", "website", "websites", "portal", "dominio", "internet",
+    "tienen", "tengan", "tiene", "tener", "activas", "activos", "activa", "activo",
+}
+
+
+def detect_website_filter(prompt: str) -> str:
+    """
+    Country-agnostic detector for digital-presence intent:
+      - 'no_website_only': Active companies WITHOUT a corporate website (web-dev / agency lead niche)
+      - 'require_website': Only companies WITH an active corporate website
+      - 'any': Default (no explicit digital-presence filter)
+    """
+    if not prompt:
+        return "any"
+    low = prompt.lower()
+    if any(t in low for t in NO_WEBSITE_TRIGGERS):
+        return "no_website_only"
+    if any(t in low for t in REQUIRE_WEBSITE_TRIGGERS):
+        return "require_website"
+    return "any"
+
 
 class BriefParserService:
     """
@@ -330,6 +368,36 @@ class BriefParserService:
         if explicit_directionality in ("client_to_vendors", "vendor_to_clients"):
             parsed["directionality"] = explicit_directionality
 
+        # Deterministic digital-presence filter detection (overrides or complements LLM output)
+        detected_wf = detect_website_filter(clean_prompt)
+        raw_wf = str(parsed.get("website_filter") or "any").strip().lower()
+        if detected_wf != "any":
+            parsed["website_filter"] = detected_wf
+        elif raw_wf in ("any", "no_website_only", "require_website"):
+            parsed["website_filter"] = raw_wf
+        else:
+            parsed["website_filter"] = "any"
+
+        # When filtering for companies WITHOUT a website, strip website-meta tokens from keywords_include
+        # so harvesters match the actual target industry rather than companies with 'web' in their name.
+        if parsed["website_filter"] == "no_website_only":
+            cleaned_kws = []
+            for kw in (parsed.get("keywords_include") or []):
+                toks = [t for t in str(kw).lower().split() if t not in WEBSITE_FILTER_META_STOPWORDS]
+                joined = " ".join(toks).strip()
+                if joined and len(joined) >= 3 and joined not in cleaned_kws:
+                    cleaned_kws.append(joined)
+            parsed["keywords_include"] = cleaned_kws
+            rubric = parsed.get("reviewer_rubric")
+            if isinstance(rubric, dict) and isinstance(rubric.get("must_be"), list):
+                cleaned_mb = []
+                for mb in rubric["must_be"]:
+                    mb_low = str(mb).lower()
+                    if not any(w in mb_low.split() for w in ("web", "pagina", "página", "website")):
+                        cleaned_mb.append(mb)
+                if cleaned_mb:
+                    rubric["must_be"] = cleaned_mb
+
         # Cross-validate CIIU codes with official catalog
         validated_codes = []
         for code in parsed.get("ciiu_codes", []):
@@ -353,6 +421,22 @@ class BriefParserService:
         else:
             parsed["country"] = "CO"
             parsed["city"] = "Bogotá"
+
+        # Enforce minimum 25-lead batch floor (anti-courtesy-farming guard)
+        from src.application.services.runtime_settings_service import RuntimeSettingsService
+        min_leads = int(RuntimeSettingsService.get_instance(self.sql_adapter).get("min_order_leads", 25))
+        raw_limit = int(parsed.get("limit") or min_leads)
+        clamped_limit = max(min_leads, min(1000, raw_limit))
+        parsed["limit"] = clamped_limit
+        if isinstance(locs, list) and len(locs) > 0:
+            loc_sum = sum(int(l.get("allocated_leads") or 0) for l in locs if isinstance(l, dict))
+            if loc_sum < clamped_limit:
+                if len(locs) == 1 and isinstance(locs[0], dict):
+                    locs[0]["allocated_leads"] = clamped_limit
+                else:
+                    diff = clamped_limit - loc_sum
+                    if isinstance(locs[0], dict):
+                        locs[0]["allocated_leads"] = int(locs[0].get("allocated_leads") or 0) + diff
 
         # Inject cross-order learned sector contradictions into reviewer_rubric.must_not_be
         learned_exclusions = self._get_learned_sector_exclusions(
@@ -778,6 +862,7 @@ class BriefParserService:
             '  "rfq_specifications": "tender requirements or null",\n'
             '  "keywords_include": ["3 to 5 substantive nouns that appear in legal corporate objects in registries (e.g. constructora, obras civiles, edificaciones, ingenieria civil). Never include generic marketing slogans or features like planoteca, visor, offline, conecta."],\n'
             '  "keywords_exclude": ["true negative exclusion filters requested by the user (e.g. intermediarios, agencias). NEVER include benefits or marketing terms (e.g. do NOT exclude construir)."],\n'
+            '  "website_filter": "any" | "no_website_only" (if the user specifically wants active companies WITHOUT a website, e.g. to pitch web design) | "require_website",\n'
             '  "reviewer_rubric": {"must_be": ["3-5 concrete product/service offerings a matching company MUST provide"], "must_not_be": ["3-6 unrelated industries/sectors that commonly cause false positives in registries and MUST be rejected (e.g. for furniture/lockers: software, computadores, servidores, telecomunicaciones, obra civil)"]},\n'
             '  "confidence_score": float between 0.85 and 0.99\n'
             "}\n"
