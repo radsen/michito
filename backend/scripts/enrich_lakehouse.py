@@ -73,9 +73,20 @@ def main() -> None:
         action="store_true",
         help="Run even if runtime setting enricher_enabled is false",
     )
+    parser.add_argument(
+        "--reset-unverified-dns",
+        action="store_true",
+        help="Reset legacy pre-Gate dns_probe rows and purge artifact channels before running",
+    )
     args = parser.parse_args()
 
     service = LakehouseEnricherService()
+    if args.reset_unverified_dns and not args.dry_run:
+        reset_res = service.sql_adapter.reset_unverified_dns_enrichment(country=args.country)
+        logger.info(
+            f"[Reset] Cleared {reset_res.get('reset_companies', 0)} legacy dns_probe rows "
+            f"and purged {reset_res.get('purged_channels', 0)} artifact channels."
+        )
     res = service.run_batch(
         country=args.country,
         limit=args.limit,
@@ -89,9 +100,10 @@ def main() -> None:
     logger.info(f"LAKEHOUSE ENRICHER SUMMARY ({res.get('country')}) | status={res.get('status')} | dry_run={args.dry_run}")
     logger.info(f"  Processed:               {res.get('processed', 0)} (P0 demand: {res.get('p0_demand_count', 0)})")
     logger.info(f"  Enriched (Cross-Join):   {res.get('enriched_cross_registry', 0)}")
-    logger.info(f"  Enriched (DNS+Auditor):  {res.get('enriched_dns_probe', 0)}")
+    logger.info(f"  Enriched (DNS Verified): {res.get('enriched_dns_probe', 0)}")
     logger.info(f"  Confirmed No-Website:    {res.get('no_website_confirmed', 0)}")
-    logger.info(f"  Exhausted (90d sleep):   {res.get('exhausted_90d', 0)}")
+    logger.info(f"  No-Indexed-Presence:     {res.get('exhausted_90d', 0)}")
+    logger.info(f"  Unverified Blocked:      {res.get('rejected_unverified_domains', 0)} (AI Judge calls: {res.get('ai_judge_calls', 0)})")
     logger.info(f"  Errors:                  {res.get('errors', 0)}")
     logger.info(f"  Elapsed:                 {res.get('elapsed_seconds', 0)}s")
     samples = res.get("sample_enriched") or []

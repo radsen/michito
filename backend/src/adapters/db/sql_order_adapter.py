@@ -3326,5 +3326,52 @@ class SqlOrderAdapter:
             session.commit()
             return True
 
+    def reset_unverified_dns_enrichment(self, country: Optional[str] = None) -> Dict[str, int]:
+        """
+        Resets legacy pre-Gate Stage 2 (`enrichment_source == 'dns_probe'`) company rows back to
+        `pending` / `UNVERIFIED` and purges known template/semver artifact channels (`+1555%`,
+        `intl-segmenter@%`) so the hardened 3-Gate enricher can re-verify them cleanly.
+        Leaves `cross_registry` and verified `dns_probe:*` rows intact.
+        """
+        reset_companies = 0
+        purged_channels = 0
+        with self._get_session() as session:
+            conds: List[Any] = [CompanyModel.enrichment_source == "dns_probe"]
+            if country and country.strip().upper() != "ALL":
+                conds.append(CompanyModel.country == country.strip().upper())
+
+            legacy_rows = session.scalars(select(CompanyModel).where(and_(*conds))).all()
+            for comp in legacy_rows:
+                comp.website_url = None
+                comp.website_status = "UNVERIFIED"
+                comp.enrichment_status = "pending"
+                comp.enrichment_source = None
+                comp.enriched_at = None
+                reset_companies += 1
+
+            bad_channels = session.scalars(
+                select(ContactChannelModel).where(
+                    or_(
+                        ContactChannelModel.normalized_value.like("intl-segmenter@%"),
+                        ContactChannelModel.normalized_value.like("+1555%"),
+                        ContactChannelModel.normalized_value.like("1555%"),
+                    )
+                )
+            ).all()
+            if bad_channels:
+                bad_ids = [ch.channel_id for ch in bad_channels]
+                bad_links = session.scalars(
+                    select(CompanyChannelLinkModel).where(CompanyChannelLinkModel.channel_id.in_(bad_ids))
+                ).all()
+                for lnk in bad_links:
+                    session.delete(lnk)
+                for ch in bad_channels:
+                    session.delete(ch)
+                    purged_channels += 1
+
+            session.commit()
+
+        return {"reset_companies": reset_companies, "purged_channels": purged_channels}
+
 
 

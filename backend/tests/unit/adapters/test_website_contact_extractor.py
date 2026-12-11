@@ -16,23 +16,23 @@ def test_extract_whatsapp_links(auditor):
     html = """
     <html>
         <body>
-            <a href="https://wa.me/573001234567?text=Hola">Escríbenos a WhatsApp</a>
+            <a href="https://wa.me/573004829173?text=Hola">Escríbenos a WhatsApp</a>
             <p>Atención inmediata por chat.</p>
         </body>
     </html>
     """
     contacts = auditor.extract_contacts_from_html(html, target_domain="empresa.com")
-    assert contacts["whatsapp"] == "+573001234567"
-    assert "+573001234567" in contacts["phones"]
-    assert contacts["primary_phone"] == "+573001234567"
+    assert contacts["whatsapp"] == "+573004829173"
+    assert "+573004829173" in contacts["phones"]
+    assert contacts["primary_phone"] == "+573004829173"
 
 
 def test_extract_dominican_republic_contacts(auditor):
     html = """
     <div>
         <h2>Oficina Principal Santo Domingo</h2>
-        <p>Teléfono: (809) 555-1234</p>
-        <p>WhatsApp Comercial: +1 829 777 8888</p>
+        <p>Teléfono: (809) 682-4190</p>
+        <p>WhatsApp Comercial: +1 829 741 8320</p>
         <a href="mailto:ventas@caribbeanlockers.com.do">Cotizaciones</a>
         <a href="mailto:info@caribbeanlockers.com.do">Información General</a>
     </div>
@@ -49,8 +49,8 @@ def test_extract_ecuador_contacts(auditor):
     html = """
     <footer>
         <p>Quito, Ecuador - Av. Amazonas y República</p>
-        <p>PBX: +593 2 234 5678</p>
-        <p>Móvil / WhatsApp: +593 99 123 4567</p>
+        <p>PBX: +593 2 298 4310</p>
+        <p>Móvil / WhatsApp: +593 99 482 7165</p>
         <a href="mailto:comercial@agroecuador.ec">Ventas</a>
         <a href="mailto:compras@agroecuador.ec">Licitaciones y Proveedores</a>
     </footer>

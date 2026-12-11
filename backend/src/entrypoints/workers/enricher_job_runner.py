@@ -46,6 +46,7 @@ def run_nightly_enrichment(
     max_workers: Optional[int] = None,
     cooldown_days: Optional[int] = None,
     dry_run: bool = False,
+    reset_unverified_dns: bool = False,
 ) -> bool:
     """
     Executes sequential country-scoped enrichment runs.
@@ -53,14 +54,22 @@ def run_nightly_enrichment(
     """
     t_start = time.time()
     logger.info("=" * 80)
-    logger.info("STARTING NIGHTLY DEMAND-DRIVEN LAKEHOUSE ENRICHER JOB (PHASE C1)")
-    logger.info(f"Target Countries:   {', '.join(countries)}")
-    logger.info(f"Limit per Country:  {limit_per_country or 'runtime_default'}")
-    logger.info(f"Workers:            {max_workers or 'runtime_default'}")
-    logger.info(f"Dry Run:            {dry_run}")
+    logger.info("STARTING NIGHTLY DEMAND-DRIVEN LAKEHOUSE ENRICHER JOB (PHASE C1 — 3-GATE VERIFIED)")
+    logger.info(f"Target Countries:     {', '.join(countries)}")
+    logger.info(f"Limit per Country:    {limit_per_country or 'runtime_default'}")
+    logger.info(f"Workers:              {max_workers or 'runtime_default'}")
+    logger.info(f"Dry Run:              {dry_run}")
+    logger.info(f"Reset Legacy DNS:     {reset_unverified_dns}")
     logger.info("=" * 80)
 
     service = LakehouseEnricherService()
+    if reset_unverified_dns and not dry_run:
+        reset_res = service.sql_adapter.reset_unverified_dns_enrichment(country="ALL")
+        logger.info(
+            f"[Reset] Cleared {reset_res.get('reset_companies', 0)} legacy pre-Gate dns_probe rows "
+            f"and purged {reset_res.get('purged_channels', 0)} artifact channels."
+        )
+
     overall: Dict[str, Any] = {}
     ok = True
 
@@ -82,12 +91,14 @@ def run_nightly_enrichment(
                 f"Completed {c_code} ({res.get('status')}) in {res.get('elapsed_seconds', 0)}s | "
                 f"processed={res.get('processed', 0)} (P0={res.get('p0_demand_count', 0)}) | "
                 f"cross_join={res.get('enriched_cross_registry', 0)} | "
-                f"dns_enriched={res.get('enriched_dns_probe', 0)} | "
+                f"dns_verified={res.get('enriched_dns_probe', 0)} | "
                 f"no_web_confirmed={res.get('no_website_confirmed', 0)} | "
                 f"exhausted_90d={res.get('exhausted_90d', 0)} | "
+                f"rejected_guesses={res.get('rejected_unverified_domains', 0)} | "
+                f"ai_judge_calls={res.get('ai_judge_calls', 0)} | "
                 f"errors={res.get('errors', 0)}"
             )
-            for s in (res.get("sample_enriched") or [])[:5]:
+            for s in (res.get("sample_enriched") or [])[:25]:
                 logger.info(
                     f"   + {s['legal_name']} -> {s['website_url']} "
                     f"(email={s['email'] or '-'}, phone={s['phone'] or '-'}) [{s['outcome']}]"
@@ -102,8 +113,10 @@ def run_nightly_enrichment(
     for c, r in overall.items():
         enriched_total = r.get("enriched_cross_registry", 0) + r.get("enriched_dns_probe", 0)
         logger.info(
-            f" • {c}: {enriched_total} enriched, {r.get('no_website_confirmed', 0)} no-website confirmed, "
-            f"{r.get('exhausted_90d', 0)} exhausted (processed={r.get('processed', 0)})"
+            f" • {c}: {enriched_total} verified, {r.get('no_website_confirmed', 0)} no-website confirmed, "
+            f"{r.get('exhausted_90d', 0)} no-indexed-presence, "
+            f"{r.get('rejected_unverified_domains', 0)} unverified guesses blocked "
+            f"(ai_calls={r.get('ai_judge_calls', 0)}, processed={r.get('processed', 0)})"
         )
     logger.info("=" * 80)
     return ok
@@ -139,6 +152,11 @@ def main() -> None:
         action="store_true",
         help="Run without committing mutations",
     )
+    parser.add_argument(
+        "--reset-unverified-dns",
+        action="store_true",
+        help="Reset legacy pre-Gate dns_probe rows and purge dummy channels before enriching",
+    )
     args = parser.parse_args()
 
     country_list = [c.strip().upper() for c in re.split(r"[,;:|\s]+", args.countries) if c.strip()]
@@ -148,6 +166,7 @@ def main() -> None:
         max_workers=args.workers,
         cooldown_days=args.cooldown_days,
         dry_run=args.dry_run,
+        reset_unverified_dns=args.reset_unverified_dns,
     )
     sys.exit(0 if ok else 1)
 

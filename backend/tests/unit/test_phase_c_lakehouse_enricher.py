@@ -178,7 +178,12 @@ def test_stage2_dns_probe_and_outcomes_with_habeas_data_guard(isolated_sql_adapt
     adapter.upsert_registry_companies(
         [
             {"tax_id": "900111222", "legal_name": "INNOVATEC ANDINA S.A.S.", "municipality": "Medellín"},
-            {"tax_id": "900333444", "legal_name": "CONSTRUCTORA SINWEB S.A.S.", "municipality": "Medellín"},
+            {
+                "tax_id": "900333444",
+                "legal_name": "CONSTRUCTORA SINWEB S.A.S.",
+                "municipality": "Medellín",
+                "website_url": "Sin Sitio Web Corporativo",
+            },
             {"tax_id": "900555666", "legal_name": "FANTASMA TOTAL S.A.S.", "municipality": "Medellín"},
         ],
         country="CO",
@@ -237,7 +242,10 @@ def test_stage2_dns_probe_and_outcomes_with_habeas_data_guard(isolated_sql_adapt
             "primary_phone": "+573109876543",
             "additional_phones": ["+576045551234"],
             "business_evidence": {
-                "business_summary": "Innovatec Andina — Soluciones de automatizacion industrial y sensores en Medellin"
+                "site_title": "Innovatec Andina S.A.S. | Automatización Medellín",
+                "footer_snippet": "Innovatec Andina S.A.S. - Medellín, Colombia",
+                "verification_text": "Innovatec Andina S.A.S. Soluciones de automatizacion industrial y sensores en Medellin, Colombia",
+                "business_summary": "Innovatec Andina — Soluciones de automatizacion industrial y sensores en Medellin",
             },
         },
     )
@@ -432,3 +440,236 @@ def test_duplicate_formatted_phone_and_placeholder_website_handling(isolated_sql
         comp = session.get(CompanyModel, "CO_900888999")
         assert comp.website_status == "NO_WEBSITE_CONFIRMED"
         assert comp.enrichment_status == "no_website_confirmed"
+
+
+def test_gate1_natural_person_skip_and_deterministic_proof_rules():
+    from src.application.services.lakehouse_enricher_service import (
+        evaluate_guessed_domain_proof,
+        is_corporate_entity_for_dns_guess,
+    )
+
+    # 1. Natural person in DO DGII (e.g. Jean Carlos Basulto Lopez) MUST NOT guess jeancarlos.com
+    assert is_corporate_entity_for_dns_guess("Jean Carlos Basulto Lopez", trade_name="") is False
+    assert generate_candidate_domains("Jean Carlos Basulto Lopez", trade_name="", country="DO") == []
+
+    # Corporate suffix or distinct commercial brand passes
+    assert is_corporate_entity_for_dns_guess("Industrias Banilejas, SAS", trade_name="") is True
+    assert is_corporate_entity_for_dns_guess("Jean Carlos Basulto Lopez", trade_name="Ferreteria El Sol") is True
+
+    # 2. Exact Tax ID on page -> instant deterministic pass even on .com
+    verdict, tag = evaluate_guessed_domain_proof(
+        final_url="https://acmecolombia.com",
+        country="CO",
+        legal_name="ACME INDUSTRIAL S.A.S.",
+        tax_id="900123456",
+        municipality="Bogotá",
+        contacts={"business_evidence": {"footer_snippet": "ACME Industrial S.A.S. NIT 900.123.456-1"}},
+    )
+    assert verdict == "verified"
+    assert tag == "tax_id"
+
+    # 3. Wrong-country .com collision (no CO city/country/phone/NIT) -> REJECTED
+    verdict_bad, tag_bad = evaluate_guessed_domain_proof(
+        final_url="https://todoconstrucciones.com",
+        country="CO",
+        legal_name="TODO EN CONSTRUCCIONES CIVILES S.A.S.",
+        tax_id="901999888",
+        municipality="Medellín",
+        contacts={
+            "primary_email": "info@todoconstrucciones.com",
+            "business_evidence": {
+                "site_title": "Todo Construcciones | Reformas en Madrid",
+                "footer_snippet": "Madrid, España - Construcciones integrales",
+            },
+        },
+    )
+    assert verdict_bad == "rejected"
+    assert tag_bad == "com_missing_country_proof"
+
+    # 4. Strict `.com` WITH country + entity proof -> routes to Gate 2 AI Judge
+    verdict_ai, tag_ai = evaluate_guessed_domain_proof(
+        final_url="https://seandominican.com",
+        country="DO",
+        legal_name="SEAN DOMINICAN, SRL",
+        tax_id="131999777",
+        municipality="Santo Domingo",
+        contacts={
+            "primary_email": "ventas@seandominican.com",
+            "primary_phone": "+1 809 555 9876",
+            "business_evidence": {
+                "site_title": "Sean Dominican | Santo Domingo, República Dominicana",
+                "footer_snippet": "Sean Dominican SRL - Santo Domingo",
+            },
+        },
+    )
+    assert verdict_ai == "needs_ai_judge"
+    assert tag_ai == "com_strict_pass"
+
+
+def test_gate2_fail_closed_ai_judge_and_uncorroborated_dns_miss(isolated_sql_adapter):
+    adapter = isolated_sql_adapter
+    adapter.upsert_registry_companies(
+        [
+            {"tax_id": "131222333", "legal_name": "SEAN DOMINICAN, SRL", "municipality": "Santo Domingo"},
+            {"tax_id": "131444555", "legal_name": "SOLIDO CONSTRUCTORA SRL", "municipality": "Santo Domingo"},
+        ],
+        country="DO",
+    )
+
+    # Give SOLIDO an existing phone (WITHOUT corroborated no-website marker) -> DNS miss MUST be NO_INDEXED_PRESENCE
+    now = datetime.now(timezone.utc)
+    with adapter._get_session() as session:
+        ch = ContactChannelModel(
+            channel_id="ch_solido_ph",
+            channel_type="mobile_phone",
+            normalized_value="+18095559999",
+            raw_value="+1 809 555 9999",
+            verification_state="unverified",
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(ch)
+        session.flush()
+        session.add(
+            CompanyChannelLinkModel(
+                link_id="ccl_DO_131444555_ch_solido_ph",
+                company_id="DO_131444555",
+                channel_id="ch_solido_ph",
+                channel_usage="headquarters_pbx",
+                created_at=now,
+            )
+        )
+        session.commit()
+
+    def fake_dns(host: str):
+        if host in ("seandominican.com", "solidoconstructora.com"):
+            return True, f"mail.{host}"
+        return False, ""
+
+    fake_auditor = MagicMock()
+
+    def fake_audit(url, name, trust_verified_url=False, country_hint="DO"):
+        if "seandominican.com" in url:
+            return (
+                True,
+                "https://seandominican.com",
+                "OK",
+                {
+                    "primary_email": "ventas@seandominican.com",
+                    "primary_phone": "+1 809 262 0442",
+                    "phones": ["+1 809 262 0442"],
+                    "business_evidence": {
+                        "site_title": "Sean Dominican SRL | Santo Domingo",
+                        "footer_snippet": "Sean Dominican SRL - Santo Domingo, República Dominicana",
+                        "business_summary": "Sean Dominican — Servicios en Santo Domingo",
+                    },
+                },
+            )
+        return (
+            True,
+            "https://solidoconstructora.com",
+            "OK",
+            {
+                "primary_email": "info@solidoconstructora.com",
+                "primary_phone": "+1 809 777 8888",
+                "phones": ["+1 809 777 8888"],
+                "business_evidence": {
+                    "site_title": "Solido Constructora | Santo Domingo",
+                    "footer_snippet": "Solido Constructora - República Dominicana",
+                    "business_summary": "Solido Constructora",
+                },
+            },
+        )
+
+    fake_auditor.audit_and_extract.side_effect = fake_audit
+
+    # AI Judge approves Sean Dominican and REJECTS Solido Constructora (fail-closed)
+    def fake_ai_judge(company, candidate_url, contacts):
+        if "seandominican.com" in candidate_url:
+            return True, "Sean Dominican SRL - Santo Domingo, República Dominicana"
+        return False, "Different entity"
+
+    service = LakehouseEnricherService(
+        sql_adapter=adapter,
+        dns_checker=fake_dns,
+        mx_resolver=lambda d: f"mail.{d}",
+        auditor_factory=lambda: fake_auditor,
+        identity_verifier=fake_ai_judge,
+    )
+
+    res = service.run_batch(country="DO", limit=10, max_workers=1)
+    assert res["enriched_dns_probe"] == 1
+    assert res["rejected_unverified_domains"] == 1
+    assert res["ai_judge_calls"] == 2
+    assert res["no_website_confirmed"] == 0  # Uncorroborated DNS miss MUST NOT claim NO_WEBSITE_CONFIRMED
+    assert res["exhausted_90d"] == 1
+
+    with adapter._get_session() as session:
+        c_ok = session.get(CompanyModel, "DO_131222333")
+        c_rej = session.get(CompanyModel, "DO_131444555")
+        assert c_ok.website_url == "https://seandominican.com"
+        assert c_ok.enrichment_source == "dns_probe:ai_verified"
+        assert c_rej.website_url is None
+        assert c_rej.website_status == "NO_INDEXED_PRESENCE"
+
+
+def test_gate3_placeholder_phones_and_reset_unverified_dns(isolated_sql_adapter):
+    from src.adapters.verifiers.website_auditor import WebsiteAuditor
+
+    # 1. Dummy WordPress phones & foreign tel: links MUST be rejected
+    html = """
+    <html><body>
+      <a href="tel:+15552346789">Call Demo</a>
+      <a href="tel:+34912345678">Spain Office</a>
+      <a href="tel:0000000000">Zeros</a>
+      <a href="tel:1234567890">Seq</a>
+      <a href="tel:+573104529000">Real CO</a>
+    </body></html>
+    """
+    contacts = WebsiteAuditor.extract_contacts_from_html(html, target_domain="empresa.com.co", country_hint="CO")
+    assert "+15552346789" not in contacts["phones"]
+    assert "+34912345678" not in contacts["phones"]
+    assert "0000000000" not in contacts["phones"]
+    assert "1234567890" not in contacts["phones"]
+    assert "+573104529000" in contacts["phones"] or "+57 3104529000" in contacts["phones"]
+
+    # 2. reset_unverified_dns_enrichment clears legacy `dns_probe` rows & bad channels, keeps `cross_registry`
+    adapter = isolated_sql_adapter
+    adapter.upsert_registry_companies(
+        [
+            {"tax_id": "101000011", "legal_name": "LEGACY GUESS SRL", "municipality": "Santo Domingo"},
+            {"tax_id": "101000022", "legal_name": "VERIFIED CROSS SRL", "municipality": "Santo Domingo"},
+        ],
+        country="DO",
+    )
+    adapter.record_company_enrichment_result(
+        company_id="DO_101000011",
+        website_url="https://legacyguess.com",
+        website_status="ONLINE_ACTIVE_HTTP200",
+        enrichment_status="enriched",
+        enrichment_source="dns_probe",
+        email="intl-segmenter@11.7.10",
+        phone="+15552346789",
+    )
+    adapter.record_company_enrichment_result(
+        company_id="DO_101000022",
+        website_url="https://verifiedcross.com.do",
+        website_status="ONLINE_ACTIVE_HTTP200",
+        enrichment_status="enriched",
+        enrichment_source="cross_registry",
+        email="ventas@verifiedcross.com.do",
+        phone="+1 809 555 2222",
+    )
+
+    reset_stats = adapter.reset_unverified_dns_enrichment(country="ALL")
+    assert reset_stats["reset_companies"] == 1
+    assert reset_stats["purged_channels"] == 2
+
+    with adapter._get_session() as session:
+        c_legacy = session.get(CompanyModel, "DO_101000011")
+        c_cross = session.get(CompanyModel, "DO_101000022")
+        assert c_legacy.website_url is None
+        assert c_legacy.enrichment_status == "pending"
+        assert c_legacy.enriched_at is None
+        assert c_cross.website_url == "https://verifiedcross.com.do"
+        assert c_cross.enrichment_status == "enriched"

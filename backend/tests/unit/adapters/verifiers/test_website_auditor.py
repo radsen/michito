@@ -48,12 +48,12 @@ class TestWebsiteAuditor(unittest.TestCase):
         <head><title>Pinturas y Diseños S.A.S.</title></head>
         <body>
             <header>
-                <a href="https://wa.me/573105551234">Escríbenos al WhatsApp</a>
+                <a href="https://wa.me/573104829173">Escríbenos al WhatsApp</a>
                 <a href="mailto:ventas@pinturasydisenos.com">ventas@pinturasydisenos.com</a>
                 <img src="/assets/logo.png" alt="logo" />
             </header>
             <footer>
-                <p>Teléfono: +57 320 987 6543 | PBX: 601 7654321</p>
+                <p>Teléfono: +57 320 648 9214 | PBX: 601 7428310</p>
                 <p>Email soporte: info@pinturasydisenos.com</p>
                 <p>Email dummy: test@example.com</p>
             </footer>
@@ -61,7 +61,7 @@ class TestWebsiteAuditor(unittest.TestCase):
         </html>
         """
         contacts = WebsiteAuditor.extract_contacts_from_html(sample_html, target_domain="pinturasydisenos.com")
-        self.assertEqual(contacts["whatsapp"], "+573105551234")
+        self.assertEqual(contacts["whatsapp"], "+573104829173")
         self.assertIn("ventas@pinturasydisenos.com", contacts["emails"])
         self.assertIn("info@pinturasydisenos.com", contacts["emails"])
         self.assertNotIn("test@example.com", contacts["emails"])

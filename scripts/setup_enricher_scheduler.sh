@@ -69,7 +69,7 @@ echo ""
 echo "--> [1/4] Ensuring Cloud Scheduler API is enabled..."
 $GCLOUD services enable cloudscheduler.googleapis.com --project="${PROJECT_ID}" --quiet
 
-# 4. Deploy or Update Ephemeral Cloud Run Job (strictly $0.00 external API secrets)
+# 4. Deploy or Update Ephemeral Cloud Run Job (DATABASE_URL + GEMINI_API_KEY for Gate 2 binary identity judge only)
 echo ""
 echo "--> [2/4] Deploying Cloud Run Enricher Job (${JOB_NAME})..."
 $GCLOUD run jobs deploy "${JOB_NAME}" \
@@ -85,7 +85,7 @@ $GCLOUD run jobs deploy "${JOB_NAME}" \
     --cpu=2 \
     --memory=1Gi \
     --set-env-vars="ENVIRONMENT=${ENV},GCP_PROJECT_ID=${PROJECT_ID},ENRICHER_COUNTRIES=DO:CO:EC,ENRICHER_LIMIT_PER_COUNTRY=100,ENRICHER_MAX_WORKERS=16" \
-    --set-secrets="DATABASE_URL=DATABASE_URL:latest" \
+    --set-secrets="DATABASE_URL=DATABASE_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest" \
     --quiet
 
 # 5. Resolve Compute Service Account and Grant Invoker IAM Role
@@ -117,6 +117,7 @@ if $GCLOUD scheduler jobs describe "${SCHEDULER_JOB_NAME}" --project="${PROJECT_
         --uri="${JOB_URI}" \
         --http-method=POST \
         --oauth-service-account-email="${SA_EMAIL}" \
+        --description="Daily 3:00 AM demand-driven Lakehouse enricher (3-Gate verified precision, zero hallucination)." \
         --quiet
 else
     echo "Creating new Cloud Scheduler job..."
@@ -128,7 +129,7 @@ else
         --uri="${JOB_URI}" \
         --http-method=POST \
         --oauth-service-account-email="${SA_EMAIL}" \
-        --description="Daily 3:00 AM demand-driven Lakehouse enricher (Stage 1 cross-join + Stage 2 DNS/WebsiteAuditor, zero external API cost)." \
+        --description="Daily 3:00 AM demand-driven Lakehouse enricher (3-Gate verified precision, zero hallucination)." \
         --quiet
 fi
 

@@ -78,6 +78,8 @@ class WebsiteAuditor:
             "h1_headings": "",
             "business_snippet": "",
             "business_summary": "",
+            "footer_snippet": "",
+            "verification_text": "",
         }
         if not raw_html:
             return evidence
@@ -114,15 +116,91 @@ class WebsiteAuditor:
                 clean_h1s.append(txt[:100])
         evidence["h1_headings"] = " | ".join(clean_h1s)[:220]
 
-        # 4. Visible body text snippet (strip scripts, styles, nav, footer boilerplate)
+        # 3b. Footer text (highest signal for NIT/RNC/RUC, city, country, and legal entity name)
+        m_footer = re.search(r"<footer[^>]*>(.*?)</footer>", raw_html, flags=re.IGNORECASE | re.DOTALL)
+        footer_text = ""
+        if m_footer:
+            f_raw = re.sub(r"<(script|style|noscript|svg|iframe)[^>]*>.*?</\1>", " ", m_footer.group(1), flags=re.IGNORECASE | re.DOTALL)
+            f_raw = re.sub(r"<[^>]+>", " ", f_raw)
+            footer_text = re.sub(r"\s+", " ", html_lib.unescape(f_raw)).strip()[:500]
+
+        # 4. Visible body text snippet (strip scripts, styles, noscript, svg, iframe)
         cleaned = re.sub(r"<(script|style|noscript|svg|iframe)[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
         cleaned = re.sub(r"<[^>]+>", " ", cleaned)
         cleaned = re.sub(r"\s+", " ", html_lib.unescape(cleaned)).strip()
         evidence["business_snippet"] = cleaned[:400]
+        evidence["footer_snippet"] = footer_text or (cleaned[-500:] if len(cleaned) > 500 else cleaned)
+        evidence["verification_text"] = (
+            f"{cleaned[:3500]} {cleaned[-2500:]}" if len(cleaned) > 6000 else cleaned
+        )
 
         parts = [p for p in (evidence["site_title"], evidence["meta_description"], evidence["h1_headings"]) if p]
         evidence["business_summary"] = " — ".join(parts)[:420] if parts else evidence["business_snippet"][:300]
         return evidence
+
+    @staticmethod
+    def is_placeholder_or_foreign_phone(raw_phone: str, country_hint: str = "CO") -> bool:
+        """
+        Returns True if a scraped phone/tel: value is a template placeholder (e.g. +15552346789,
+        1234567, 0000000, 1111111, 9999999) or an explicit foreign country code mismatched
+        with `country_hint`.
+        """
+        if not raw_phone:
+            return True
+        s = raw_phone.strip()
+        digits = re.sub(r"\D", "", s)
+        if len(digits) < 7 or len(digits) > 15:
+            return True
+
+        # Fictional North American 555 exchanges (e.g. +15552346789, 555-0199)
+        if digits.startswith("1555") or digits.startswith("555") or re.match(r"^1\d{3}555\d{4}$", digits):
+            return True
+
+        # Repeating-digit or trivial alternating dummies (0000000, 1111111, 9999999, 0101010)
+        if len(set(digits[-7:])) <= 2:
+            return True
+
+        # Obvious sequential or WordPress/Wix template phone numbers
+        dummy_sequences = (
+            "1234567", "2345678", "3456789", "0123456",
+            "7654321", "9876543", "5551234", "5550100", "5550199",
+        )
+        if any(seq in digits for seq in dummy_sequences):
+            return True
+
+        # Country-prefix validation for explicit international prefixes or mismatched NANP/LATAM numbers
+        c = (country_hint or "").strip().upper()
+        has_plus = s.startswith("+")
+        if c == "CO":
+            if has_plus and not digits.startswith("57"):
+                return True
+            if not has_plus and len(digits) == 11 and digits.startswith("1"):
+                return True
+        elif c == "DO":
+            if has_plus:
+                if not (digits.startswith("1809") or digits.startswith("1829") or digits.startswith("1849")):
+                    return True
+            else:
+                if digits.startswith(("57", "593", "52", "34")) and len(digits) >= 11:
+                    return True
+                if len(digits) == 11 and digits.startswith("1") and not digits.startswith(("1809", "1829", "1849")):
+                    return True
+        elif c == "EC":
+            if has_plus and not digits.startswith("593"):
+                return True
+            if not has_plus and digits.startswith(("57", "52", "34")) and len(digits) >= 11:
+                return True
+        elif c == "MX":
+            if has_plus and not digits.startswith("52"):
+                return True
+        elif c == "PE":
+            if has_plus and not digits.startswith("51"):
+                return True
+        elif c == "CL":
+            if has_plus and not digits.startswith("56"):
+                return True
+
+        return False
 
     @staticmethod
     def extract_contacts_from_html(html: str, target_domain: str = "", country_hint: str = "CO") -> Dict[str, Any]:
@@ -150,6 +228,21 @@ class WebsiteAuditor:
         if not html:
             return contacts
 
+        # Auto-infer country_hint from ccTLD when target_domain clearly belongs to DO/EC/MX/PE/CL
+        eff_country = (country_hint or "CO").strip().upper()
+        t_dom_check = (target_domain or "").strip().lower()
+        if t_dom_check.endswith((".com.do", ".do")):
+            eff_country = "DO"
+        elif t_dom_check.endswith((".com.ec", ".ec")):
+            eff_country = "EC"
+        elif t_dom_check.endswith((".com.mx", ".mx")):
+            eff_country = "MX"
+        elif t_dom_check.endswith((".com.pe", ".pe")):
+            eff_country = "PE"
+        elif t_dom_check.endswith(".cl"):
+            eff_country = "CL"
+        country_hint = eff_country
+
         # 1. WhatsApp extraction (highest intent)
         wa_patterns = [
             r"(?:wa\.me/|api\.whatsapp\.com/send\?(?:[^\"'>]*&)?phone=|\+?whatsapp[^\d]{0,5})([0-9]{10,14})",
@@ -169,17 +262,19 @@ class WebsiteAuditor:
 
         if wa_num:
             formatted_wa = f"+{wa_num}"
-            contacts["whatsapp"] = formatted_wa
-            if formatted_wa not in contacts["phones"]:
-                contacts["phones"].append(formatted_wa)
-            if formatted_wa not in contacts["mobile_phones"]:
-                contacts["mobile_phones"].append(formatted_wa)
-            contacts["primary_phone"] = formatted_wa
+            if not WebsiteAuditor.is_placeholder_or_foreign_phone(formatted_wa, country_hint=country_hint):
+                contacts["whatsapp"] = formatted_wa
+                if formatted_wa not in contacts["phones"]:
+                    contacts["phones"].append(formatted_wa)
+                if formatted_wa not in contacts["mobile_phones"]:
+                    contacts["mobile_phones"].append(formatted_wa)
+                contacts["primary_phone"] = formatted_wa
 
         # 2. Email extraction & Intent classification
         raw_emails = re.findall(r"\b[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+\b", html)
         invalid_email_tokens = (
-            "example.com", "domain.com", "email.com", "yourname", "test.com",
+            "example.com", "domain.com", "email.com", "yourname", "test.com", "ejemplo.com",
+            "yoursite.com", "tudominio.com", "empresa.com",
             ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js",
             "wixpress", "sentry", "cloudflare", "bootstrap", "schema.org", "w3.org",
             "wordpress", "shopify", "elementor", "google", "apple", "facebook",
@@ -190,7 +285,7 @@ class WebsiteAuditor:
             em_clean = em.lower().strip().rstrip(".")
             if any(inv in em_clean for inv in invalid_email_tokens):
                 continue
-            if em_clean.startswith(("u00", "xxx", "user@", "name@", "info@domain", "email@")):
+            if em_clean.startswith(("u00", "xxx", "user@", "name@", "info@domain", "email@", "example@", "test@", "demo@", "placeholder@", "correo@empresa", "tu@")):
                 continue
             # Reject npm/semver tokens (e.g. intl-segmenter@11.7.10) by requiring alphabetic TLD
             tld = em_clean.rsplit(".", 1)[-1] if "." in em_clean else ""
@@ -232,7 +327,11 @@ class WebsiteAuditor:
         tel_links = re.findall(r'href=["\']tel:([+0-9\s.-]+)["\']', phone_html, flags=re.IGNORECASE)
         for t in tel_links:
             clean_t = re.sub(r"[^\d+]", "", t)
-            if len(clean_t) >= 7 and clean_t not in contacts["phones"]:
+            if (
+                len(clean_t) >= 7
+                and not WebsiteAuditor.is_placeholder_or_foreign_phone(clean_t, country_hint=country_hint)
+                and clean_t not in contacts["phones"]
+            ):
                 contacts["phones"].append(clean_t)
 
         # 3.1 Colombia 🇨🇴: Mobiles (+57 3xx xxx xxxx) and PBX (+57 60x xxx xxxx)
@@ -247,6 +346,8 @@ class WebsiteAuditor:
             digits = re.sub(r"\D", "", m)
             if len(digits) == 10 and digits.startswith("3"):
                 formatted = f"+57 {digits}"
+                if WebsiteAuditor.is_placeholder_or_foreign_phone(formatted, country_hint=country_hint):
+                    continue
                 if formatted not in contacts["phones"]:
                     contacts["phones"].append(formatted)
                 if formatted not in contacts["mobile_phones"]:
@@ -262,6 +363,8 @@ class WebsiteAuditor:
             digits = re.sub(r"\D", "", l)
             if len(digits) == 10 and digits.startswith("60"):
                 formatted = f"+57 {digits}"
+                if WebsiteAuditor.is_placeholder_or_foreign_phone(formatted, country_hint=country_hint):
+                    continue
                 if formatted not in contacts["phones"]:
                     contacts["phones"].append(formatted)
                 if formatted not in contacts["landline_phones"]:
@@ -271,6 +374,8 @@ class WebsiteAuditor:
         dr_phones = re.findall(r"(?:^|[^\d])(?:\+?1[\s.-]?)?\(?(8[024]9)\)?[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", phone_html)
         for p1, p2, p3 in dr_phones:
             formatted = f"+1 {p1} {p2} {p3}"
+            if WebsiteAuditor.is_placeholder_or_foreign_phone(formatted, country_hint=country_hint):
+                continue
             if formatted not in contacts["phones"]:
                 contacts["phones"].append(formatted)
             if formatted not in contacts["mobile_phones"]:
@@ -280,6 +385,8 @@ class WebsiteAuditor:
         ec_mobiles = re.findall(r"(?:^|[^\d])(?:\+?593[\s.-]?|0)(9\d)[\s.-]?(\d{3})[\s.-]?(\d{4})(?:[^\d]|$)", phone_html)
         for p1, p2, p3 in ec_mobiles:
             formatted = f"+593 {p1} {p2} {p3}"
+            if WebsiteAuditor.is_placeholder_or_foreign_phone(formatted, country_hint=country_hint):
+                continue
             if formatted not in contacts["phones"]:
                 contacts["phones"].append(formatted)
             if formatted not in contacts["mobile_phones"]:
@@ -294,6 +401,8 @@ class WebsiteAuditor:
         ec_landlines = re.findall(ec_landline_pattern, phone_html)
         for p1, p2, p3 in ec_landlines:
             formatted = f"+593 {p1} {p2} {p3}"
+            if WebsiteAuditor.is_placeholder_or_foreign_phone(formatted, country_hint=country_hint):
+                continue
             if formatted not in contacts["phones"]:
                 contacts["phones"].append(formatted)
             if formatted not in contacts["landline_phones"]:

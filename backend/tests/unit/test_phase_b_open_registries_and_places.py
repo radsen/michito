@@ -239,7 +239,7 @@ def test_website_auditor_no_stale_contact_leak_and_no_date_as_ec_phone():
     auditor = WebsiteAuditor(timeout=1.5)
     html_a = (
         "<html><head><title>Mobiliarios RD</title></head>"
-        "<body><p>Published 20250809. Email ventas@mobiliariosrd.com.do Tel +1 809 555 0199</p></body></html>"
+        "<body><p>Published 20250809. Email ventas@mobiliariosrd.com.do Tel +1 809 682 4190</p></body></html>"
     )
 
     class _FakeResp:
@@ -266,7 +266,7 @@ def test_website_auditor_no_stale_contact_leak_and_no_date_as_ec_phone():
         ok1, _, _, ext1 = auditor.audit_and_extract("https://mobiliariosrd.com.do/", "Mobiliarios RD", trust_verified_url=True)
         assert ok1 is True
         assert "ventas@mobiliariosrd.com.do" in ext1["emails"]
-        assert "+1 809 555 0199" in ext1["phones"]
+        assert "+1 809 682 4190" in ext1["phones"]
         # 20250809 must NOT be misparsed as +593 2 025 0809
         assert not any(p.startswith("+593") for p in ext1["phones"])
 
