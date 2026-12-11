@@ -28,9 +28,13 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             className="footer-logo cursor-pointer"
             onClick={(e) => handleNavigate("/", e)}
           >
-            <div className="brand-logo-badge">
-              <span className="brand-logo-letter">M</span>
-            </div>
+            <img
+              src="/michito-logo.png"
+              alt="Michito"
+              className="brand-logo-img"
+              width={38}
+              height={38}
+            />
             <span className="brand-name">MICHITO</span>
           </div>
           <p className="footer-tagline">{f.tagline}</p>

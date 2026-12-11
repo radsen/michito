@@ -187,18 +187,20 @@ export const WompiCheckoutModal: React.FC = () => {
           }
         });
       } else if (showDevApproveBtn) {
-        // Dev/sandbox fallback if Wompi widget script is unavailable in offline test runner
+        // Dev/sandbox fallback if payment widget script is unavailable in offline test runner
         handleSimulatedDirectPayment();
       } else {
         setErrorMsg(
-          "La pasarela de pagos Wompi aún está cargando. Recarga la página e intenta nuevamente."
+          (dict.checkout as any).errWidgetInit ||
+          "La pasarela de pago segura aún está cargando. Recarga la página e intenta nuevamente."
         );
       }
     } catch (err: any) {
       console.error("[Payment] Error opening widget:", err);
       setErrorMsg(
         isProdWompi
-          ? "No se pudo iniciar la pasarela de pagos Wompi. Recarga la página e intenta nuevamente."
+          ? ((dict.checkout as any).errWidgetInit ||
+            "No se pudo iniciar la pasarela de pago segura. Recarga la página e intenta nuevamente.")
           : ((dict.checkout as any).errWidgetInit ||
             "No se pudo iniciar la pasarela de pago. Puedes usar la confirmación directa de prueba.")
       );

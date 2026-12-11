@@ -60,9 +60,13 @@ export const Navbar: React.FC<NavbarProps> = ({ onNavigate, currentPath = "/" })
       <div className="navbar-content">
         {/* Brand Logo - Aligned Left */}
         <div className="navbar-brand" onClick={handleLogoClick}>
-          <div className="brand-logo-badge">
-            <span className="brand-logo-letter">M</span>
-          </div>
+          <img
+            src="/michito-logo.png"
+            alt="Michito"
+            className="brand-logo-img"
+            width={40}
+            height={40}
+          />
           <div className="brand-titles">
             <span className="brand-name">MICHITO</span>
             <span className="brand-sub">B2B Intent Engine</span>
