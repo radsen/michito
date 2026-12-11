@@ -3336,7 +3336,9 @@ class SqlOrderAdapter:
         reset_companies = 0
         purged_channels = 0
         with self._get_session() as session:
-            conds: List[Any] = [CompanyModel.enrichment_source == "dns_probe"]
+            conds: List[Any] = [
+                CompanyModel.enrichment_source.in_(("dns_probe", "dns_probe:cctld_proof"))
+            ]
             if country and country.strip().upper() != "ALL":
                 conds.append(CompanyModel.country == country.strip().upper())
 

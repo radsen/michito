@@ -243,8 +243,8 @@ def test_stage2_dns_probe_and_outcomes_with_habeas_data_guard(isolated_sql_adapt
             "additional_phones": ["+576045551234"],
             "business_evidence": {
                 "site_title": "Innovatec Andina S.A.S. | Automatización Medellín",
-                "footer_snippet": "Innovatec Andina S.A.S. - Medellín, Colombia",
-                "verification_text": "Innovatec Andina S.A.S. Soluciones de automatizacion industrial y sensores en Medellin, Colombia",
+                "footer_snippet": "Innovatec Andina S.A.S. NIT 900.111.222-1 - Medellín, Colombia",
+                "verification_text": "Innovatec Andina S.A.S. NIT 900.111.222 Soluciones de automatizacion industrial y sensores en Medellin, Colombia",
                 "business_summary": "Innovatec Andina — Soluciones de automatizacion industrial y sensores en Medellin",
             },
         },
@@ -486,7 +486,7 @@ def test_gate1_natural_person_skip_and_deterministic_proof_rules():
     assert verdict_bad == "rejected"
     assert tag_bad == "com_missing_country_proof"
 
-    # 4. Strict `.com` WITH country + entity proof -> routes to Gate 2 AI Judge
+    # 4. Strict `.com` AND non-Tax-ID ccTLD WITH country + entity proof -> both route to Gate 2 AI Judge
     verdict_ai, tag_ai = evaluate_guessed_domain_proof(
         final_url="https://seandominican.com",
         country="DO",
@@ -504,6 +504,25 @@ def test_gate1_natural_person_skip_and_deterministic_proof_rules():
     )
     assert verdict_ai == "needs_ai_judge"
     assert tag_ai == "com_strict_pass"
+
+    # Generic ccTLD without Tax ID on page (e.g. obrasciviles.com.co) MUST also route to Gate 2 AI Judge
+    verdict_cc, tag_cc = evaluate_guessed_domain_proof(
+        final_url="https://obrasciviles.com.co",
+        country="CO",
+        legal_name="OBRAS CIVILES DE ANTIOQUIA S.A.S",
+        tax_id="900777888",
+        municipality="Medellín",
+        contacts={
+            "primary_email": "info@obrasciviles.com.co",
+            "primary_phone": "+57 311 552 8811",
+            "business_evidence": {
+                "site_title": "Obras Civiles Colombia",
+                "footer_snippet": "Obras Civiles - Bogotá, Colombia",
+            },
+        },
+    )
+    assert verdict_cc == "needs_ai_judge"
+    assert tag_cc == "cctld_strict_pass"
 
 
 def test_gate2_fail_closed_ai_judge_and_uncorroborated_dns_miss(isolated_sql_adapter):

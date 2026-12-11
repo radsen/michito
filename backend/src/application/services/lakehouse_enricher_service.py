@@ -407,10 +407,13 @@ def evaluate_guessed_domain_proof(
     if not has_any_contact and not has_country_or_city:
         return "rejected", "no_contact_and_no_country_proof"
 
-    # 2. Country ccTLD (e.g. .com.co, .com.do, .com.ec): require local country/city, local phone, or domain email
+    # 2. Country ccTLD (e.g. .com.co, .com.do, .com.ec):
+    #    Require local country/city, local phone, or domain email + name match, AND route
+    #    through Gate 2 AI Identity Judge (only exact Tax ID on page bypasses Gate 2!) so
+    #    generic industry domains like `obrasciviles.com.co` cannot collide with a different SAS.
     if is_country_cctld:
         if (has_country_or_city or has_local_phone or has_domain_email) and (full_matches or not distinctive_tokens):
-            return "verified", "cctld_proof"
+            return "needs_ai_judge", "cctld_strict_pass"
         return "rejected", "cctld_missing_local_or_name_proof"
 
     # 3. Strict `.com` (non-ccTLD) rule:
@@ -479,7 +482,9 @@ def verify_domain_identity_with_gemini(
         "RULES:\n"
         "1. NEVER invent, guess, or assume any facts not literally present in the provided HTML.\n"
         "2. If the site belongs to a different country (e.g. Spain, Mexico, USA instead of Colombia/DR/Ecuador) "
-        "or an unrelated brand/person, set belongs_to_company=false.\n"
+        "or a DIFFERENT company sharing generic industry words (e.g. 'Obras Civiles de Antioquia SAS' vs a generic "
+        "'obrasciviles.com.co' without 'Antioquia', or 'Ingenieria Electrica y Civil JM SAS' vs an unrelated 'ingenieriaelectrica.co'), "
+        "set belongs_to_company=false.\n"
         "3. If there is ANY doubt or insufficient evidence of country + company identity, set belongs_to_company=false.\n"
         "4. When belongs_to_company=true, provide a short verbatim_evidence_quote copied literally from the provided HTML/contacts.\n"
         'Return STRICT JSON ONLY: {"belongs_to_company": true|false, "verbatim_evidence_quote": "..."}'
