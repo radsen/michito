@@ -391,3 +391,37 @@ def test_probe_depth_does_not_block_on_slow_adapter_and_purges_stopwords(isolate
     assert r_co.status_code == 200
     assert elapsed < 7.5
     assert r_co.json()["sample_size"] == 18
+
+
+def test_sector_agnostic_no_website_prompt_strips_hallucinated_keywords():
+    from src.application.services.brief_parser_service import (
+        BriefParserService,
+        is_sector_agnostic_prompt,
+    )
+
+    prompt = (
+        "Necesito 100 empresas comerciales, industriales o de servicios activas en Medellín "
+        "sin sitio web corporativo pero con teléfono y correo electrónico activo, para ofrecerles "
+        "creación y hosting administrado de página web por mensualidad"
+    )
+    assert is_sector_agnostic_prompt(prompt) is True
+    assert is_sector_agnostic_prompt("Necesito 50 constructoras sin sitio web en Medellín") is False
+
+    svc = BriefParserService()
+    svc.api_key = "fake-key"
+    fake_llm_output = {
+        "directionality": "vendor_to_clients",
+        "website_filter": "no_website_only",
+        "sectors": ["Alimentos & Bebidas"],
+        "ciiu_codes": ["4690", "2511"],
+        "keywords_include": ["ferreteria", "sitio web"],
+        "locations": [{"country": "CO", "city": "Medellín", "allocated_leads": 100}],
+        "limit": 100,
+    }
+    with patch.object(svc, "_parse_with_gemini_flash", return_value=fake_llm_output):
+        parsed = svc.parse_brief(prompt)
+
+    assert parsed["website_filter"] == "no_website_only"
+    assert "ferreteria" not in parsed["keywords_include"]
+    assert parsed["keywords_include"] == []
+    assert parsed["sectors"] == ["Servicios Empresariales & Comerciales"]

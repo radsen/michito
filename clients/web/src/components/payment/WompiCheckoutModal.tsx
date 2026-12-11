@@ -29,7 +29,7 @@ export const WompiCheckoutModal: React.FC = () => {
   const [payOrder, { isLoading: isPaying }] = usePayOrderMutation();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const { data: orderData } = useGetOrderQuery(activeOrderId || "", {
+  const { data: orderData, refetch: refetchOrder } = useGetOrderQuery(activeOrderId || "", {
     skip: !activeOrderId,
   });
 
@@ -60,6 +60,8 @@ export const WompiCheckoutModal: React.FC = () => {
     (isDevMode
       ? (import.meta as any).env?.VITE_WOMPI_PUBLIC_KEY || "pub_test_IcBzwUvqUDy85sD7i3snlgxvMLj4A1eL"
       : "");
+  const isProdWompi = WOMPI_PUBLIC_KEY.startsWith("pub_prod");
+  const showDevApproveBtn = !isProdWompi && (isDevMode || WOMPI_PUBLIC_KEY.startsWith("pub_test"));
 
   const handleOpenWompiWidget = async () => {
     setErrorMsg(null);
@@ -139,32 +141,66 @@ export const WompiCheckoutModal: React.FC = () => {
           console.log("[Wompi] Transaction result:", result);
           dispatch(setWompiModalOpen(false));
           if (result && result.transaction && result.transaction.status === "APPROVED") {
-            try {
-              const res = await payOrder(activeOrderId).unwrap();
-              dispatch(
-                updateOrderStatus({
-                  status: "paid",
-                  csvUrl: res.order.csv_download_url,
-                  xlsxUrl: (res.order as any).xlsx_download_url,
-                  dossierUrl: res.order.dossier_download_url,
-                  pdfUrl: (res.order as any).pdf_download_url,
-                })
-              );
-            } catch {
+            if (isProdWompi) {
+              // Production strictly unlocks via Wompi's signed server webhook; never call dev /pay endpoint.
+              // Poll GET /orders/{id} briefly to surface download URLs as soon as the webhook commits.
               dispatch(updateOrderStatus({ status: "paid" }));
+              for (let attempt = 0; attempt < 5; attempt++) {
+                try {
+                  const latest = await refetchOrder().unwrap();
+                  const st = String(latest?.status || "").toLowerCase();
+                  const del = (latest as any)?.delivery || {};
+                  if (st === "paid" || st === "completed" || del.csv_download_url) {
+                    dispatch(
+                      updateOrderStatus({
+                        status: st === "completed" ? "completed" : "paid",
+                        csvUrl: del.csv_download_url || (latest as any)?.csv_download_url,
+                        xlsxUrl: del.xlsx_download_url || (latest as any)?.xlsx_download_url,
+                        dossierUrl: del.dossier_download_url || (latest as any)?.dossier_download_url,
+                        pdfUrl: del.pdf_download_url || (latest as any)?.pdf_download_url,
+                      })
+                    );
+                    break;
+                  }
+                } catch {
+                  // Continue polling briefly while webhook completes
+                }
+                await new Promise((r) => setTimeout(r, 1500));
+              }
+            } else {
+              try {
+                const res = await payOrder(activeOrderId).unwrap();
+                dispatch(
+                  updateOrderStatus({
+                    status: "paid",
+                    csvUrl: res.order.csv_download_url,
+                    xlsxUrl: (res.order as any).xlsx_download_url,
+                    dossierUrl: res.order.dossier_download_url,
+                    pdfUrl: (res.order as any).pdf_download_url,
+                  })
+                );
+              } catch {
+                dispatch(updateOrderStatus({ status: "paid" }));
+              }
             }
             dispatch(setWompiModalOpen(false));
           }
         });
-      } else {
-        // Fallback to direct simulated API payment if widget script isn't loaded
+      } else if (showDevApproveBtn) {
+        // Dev/sandbox fallback if Wompi widget script is unavailable in offline test runner
         handleSimulatedDirectPayment();
+      } else {
+        setErrorMsg(
+          "La pasarela de pagos Wompi aún está cargando. Recarga la página e intenta nuevamente."
+        );
       }
     } catch (err: any) {
       console.error("[Payment] Error opening widget:", err);
       setErrorMsg(
-        (dict.checkout as any).errWidgetInit ||
-        "No se pudo iniciar la pasarela de pago. Puedes usar la confirmación directa de prueba."
+        isProdWompi
+          ? "No se pudo iniciar la pasarela de pagos Wompi. Recarga la página e intenta nuevamente."
+          : ((dict.checkout as any).errWidgetInit ||
+            "No se pudo iniciar la pasarela de pago. Puedes usar la confirmación directa de prueba.")
       );
     }
   };
@@ -271,15 +307,17 @@ export const WompiCheckoutModal: React.FC = () => {
             <span>{dict.checkout.payBtn}</span>
           </button>
 
-          <button
-            onClick={handleSimulatedDirectPayment}
-            className="modal-secondary-btn"
-            disabled={isPaying}
-            type="button"
-          >
-            {isPaying ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-            <span>{dict.checkout.devApproveBtn}</span>
-          </button>
+          {showDevApproveBtn && (
+            <button
+              onClick={handleSimulatedDirectPayment}
+              className="modal-secondary-btn"
+              disabled={isPaying}
+              type="button"
+            >
+              {isPaying ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
+              <span>{dict.checkout.devApproveBtn}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

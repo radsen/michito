@@ -262,6 +262,44 @@ WEBSITE_FILTER_META_STOPWORDS = {
     "tienen", "tengan", "tiene", "tener", "activas", "activos", "activa", "activo",
 }
 
+SECTOR_AGNOSTIC_PHRASES = (
+    "cualquier sector", "todos los sectores", "sin importar el sector",
+    "no importa el sector", "cualquier industria", "cualquier rubro",
+    "comerciales, industriales o de servicios", "comerciales industriales o de servicios",
+    "comerciales o industriales", "industriales o comerciales",
+    "any industry", "any sector", "regardless of industry", "regardless of sector",
+)
+
+CONCRETE_INDUSTRY_ANCHORS = (
+    "construccion", "construcción", "constructora", "ingenieria", "ingeniería",
+    "logitech", "videoconferencia", "locker", "lockers", "casillero",
+    "ferreteria", "ferretería", "restaurante", "hotel", "clinica", "clínica",
+    "hospital", "farmacia", "alimentos", "textil", "confeccion", "confección",
+    "transporte", "logistica", "logística", "software", "metalmecanica", "metalmecánica",
+    "inmobiliaria", "abogados", "contabilidad", "colegio", "universidad",
+    "agricultura", "ganaderia", "mineria", "energia", "energía", "vehiculos", "vehículos",
+    "odontologia", "odontología", "veterinaria", "seguridad", "vigilancia",
+)
+
+
+def is_sector_agnostic_prompt(prompt: str) -> bool:
+    """
+    Returns True when a buyer explicitly requests active companies across any/broad commercial
+    sectors without naming a specific industry (e.g. web-dev agencies targeting any SME without a site).
+    """
+    if not prompt:
+        return False
+    low = prompt.lower()
+    if any(anchor in low for anchor in CONCRETE_INDUSTRY_ANCHORS):
+        return False
+    if any(phrase in low for phrase in SECTOR_AGNOSTIC_PHRASES):
+        return True
+    # Also detect broad generic phrasing when paired with no_website_only
+    if detect_website_filter(prompt) == "no_website_only":
+        if re.search(r"\bempresas\s+(?:activas|comerciales|industriales|pymes?)\b", low):
+            return True
+    return False
+
 
 def detect_website_filter(prompt: str) -> str:
     """
@@ -381,13 +419,24 @@ class BriefParserService:
         # When filtering for companies WITHOUT a website, strip website-meta tokens from keywords_include
         # so harvesters match the actual target industry rather than companies with 'web' in their name.
         if parsed["website_filter"] == "no_website_only":
+            sector_agnostic = is_sector_agnostic_prompt(clean_prompt)
+            prompt_low = clean_prompt.lower()
             cleaned_kws = []
             for kw in (parsed.get("keywords_include") or []):
                 toks = [t for t in str(kw).lower().split() if t not in WEBSITE_FILTER_META_STOPWORDS]
                 joined = " ".join(toks).strip()
-                if joined and len(joined) >= 3 and joined not in cleaned_kws:
-                    cleaned_kws.append(joined)
+                if not joined or len(joined) < 3 or joined in cleaned_kws:
+                    continue
+                # On sector-agnostic no-website prompts, NEVER keep arbitrary hallucinated narrow
+                # keywords (e.g. 'ferreteria') that the buyer never wrote in their prompt!
+                if sector_agnostic and joined not in prompt_low:
+                    continue
+                cleaned_kws.append(joined)
             parsed["keywords_include"] = cleaned_kws
+            if sector_agnostic:
+                parsed["sectors"] = ["Servicios Empresariales & Comerciales"]
+                if not parsed.get("ciiu_codes"):
+                    parsed["ciiu_codes"] = ["4690", "4111", "7020", "4321", "4659", "8299"]
             rubric = parsed.get("reviewer_rubric")
             if isinstance(rubric, dict) and isinstance(rubric.get("must_be"), list):
                 cleaned_mb = []

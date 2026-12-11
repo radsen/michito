@@ -1245,6 +1245,10 @@ class GenerateProspectsUseCase:
                     dgcp_probed_round_1 = False
                     harvest_budget_sec = 45.0
                     ring_target_candidates = max(t_quota * 4, 30)
+                    is_national_harvest = (
+                        target_city.lower() in ("all", "nacional")
+                        or geographic_scope == "national"
+                    )
                     for r_idx, r_cities in allowed_rings:
                         if (time.time() - t_harv_start) >= harvest_budget_sec:
                             print(f"   [Harvester] Harvest time budget ({harvest_budget_sec:.0f}s) reached with {len(raw_candidates)} candidates. Proceeding to verification...")
@@ -1253,11 +1257,29 @@ class GenerateProspectsUseCase:
                         rings_scanned.append(ring_tag)
                         print(f"   [Harvester] Evaluating Concentric {ring_tag.upper()} ({', '.join(r_cities)}) for {c_country_name}...")
 
+                        # On national multi-city hubs (e.g. CO Bogotá/Medellín/Cali), split quota & time
+                        # evenly across cities so the first city never monopolizes 100% of the batch.
+                        num_ring_cities = max(len(r_cities), 1)
+                        per_city_cap = (
+                            max((ring_target_candidates + num_ring_cities - 1) // num_ring_cities, 25)
+                            if (is_national_harvest and num_ring_cities > 1)
+                            else ring_target_candidates
+                        )
+                        per_city_budget_sec = (
+                            max(harvest_budget_sec / num_ring_cities, 12.0)
+                            if (is_national_harvest and num_ring_cities > 1)
+                            else harvest_budget_sec
+                        )
+
                         for c_ring in r_cities:
                             if (time.time() - t_harv_start) >= harvest_budget_sec:
                                 break
+                            t_city_start = time.time()
+                            city_added = 0
                             city_kwargs = dict(harvester_kwargs)
                             city_kwargs["city"] = c_ring
+                            if is_national_harvest and num_ring_cities > 1:
+                                city_kwargs["limit"] = min(int(city_kwargs.get("limit") or per_city_cap), per_city_cap)
 
                             # A. Statutory Harvester (SECOP II, DGCP, SERCOP)
                             # Note: DGCP (DO) /contratos is a national feed — query once per round to avoid 13x redundant calls
@@ -1267,6 +1289,8 @@ class GenerateProspectsUseCase:
                                     if c_code == "DO":
                                         dgcp_probed_round_1 = True
                                     for lc in live_candidates:
+                                        if is_national_harvest and num_ring_cities > 1 and city_added >= per_city_cap:
+                                            break
                                         cand_id = lc.get("nit") or lc.get("rnc") or lc.get("ruc") or lc.get("tax_id")
                                         if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
                                             cand_city = lc.get("city") or c_ring
@@ -1276,14 +1300,21 @@ class GenerateProspectsUseCase:
                                             if not lc.get("city"):
                                                 lc["city"] = cand_city
                                             raw_candidates.append(lc)
+                                            city_added += 1
                                 except Exception as live_err:
                                     print(f"[GenerateProspects] Live harvester probe for {c_ring} encountered: {live_err}")
 
                             # B. Commercial Harvester: SuperSociedades in Colombia 🇨🇴
-                            if c_code == "CO":
+                            if (
+                                c_code == "CO"
+                                and (time.time() - t_city_start) < per_city_budget_sec
+                                and (not (is_national_harvest and num_ring_cities > 1) or city_added < per_city_cap)
+                            ):
                                 try:
                                     ss_candidates = self.supersociedades_harvester.fetch_candidates(**city_kwargs)
                                     for sc in ss_candidates:
+                                        if is_national_harvest and num_ring_cities > 1 and city_added >= per_city_cap:
+                                            break
                                         cand_id = sc.get("nit") or sc.get("tax_id")
                                         if cand_id and not any(r.get("nit") == cand_id for r in raw_candidates):
                                             cand_city = sc.get("city") or c_ring
@@ -1293,6 +1324,7 @@ class GenerateProspectsUseCase:
                                             if not sc.get("city"):
                                                 sc["city"] = cand_city
                                             raw_candidates.append(sc)
+                                            city_added += 1
                                 except Exception as ss_err:
                                     print(f"[GenerateProspects] SuperSociedades harvest probe for {c_ring} encountered: {ss_err}")
 
