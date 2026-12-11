@@ -105,7 +105,7 @@ class OmnichannelDeliveryAdapter(DeliveryPort):
             os.environ.get("FRONTEND_URL")
             or os.environ.get("BASE_URL")
             or os.environ.get("API_BASE_URL")
-            or "https://michito.co"
+            or "https://michito.app"
         )
         full_csv_url = f"{base_url.rstrip('/')}{csv_url}" if csv_url.startswith("/") else csv_url
         full_md_url = f"{base_url.rstrip('/')}{md_url}" if md_url.startswith("/") else md_url
@@ -270,7 +270,7 @@ class OmnichannelDeliveryAdapter(DeliveryPort):
             os.environ.get("FRONTEND_URL")
             or os.environ.get("BASE_URL")
             or os.environ.get("API_BASE_URL")
-            or "https://michito.co"
+            or "https://michito.app"
         )
         tracking_url = f"{base_url.rstrip('/')}/rastrear?order_id={order_id}"
 
@@ -396,7 +396,7 @@ Equipo Michito Intent Engine
             os.environ.get("FRONTEND_URL")
             or os.environ.get("BASE_URL")
             or os.environ.get("API_BASE_URL")
-            or "https://michito.co"
+            or "https://michito.app"
         )
         csv_url = f"{base_url.rstrip('/')}/api/v1/orders/{order_id}/download/csv"
         xlsx_url = f"{base_url.rstrip('/')}/api/v1/orders/{order_id}/download/xlsx"
@@ -560,7 +560,7 @@ Equipo Michito Intent Engine
             os.environ.get("FRONTEND_URL")
             or os.environ.get("BASE_URL")
             or os.environ.get("API_BASE_URL")
-            or "https://michito.co"
+            or "https://michito.app"
         )
         review_url = f"{base_url.rstrip('/')}/rastrear?order_id={order_id}"
 

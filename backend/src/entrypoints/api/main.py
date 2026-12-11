@@ -67,15 +67,15 @@ app = FastAPI(title="Michito B2B Intelligence Engine API", version="2.0.0", life
 # Enable Cross-Origin Resource Sharing (CORS) with explicit trusted origins
 allowed_origins_raw = os.environ.get(
     "ALLOWED_ORIGINS",
-    "https://michito.co,https://www.michito.co,https://app.michito.co,https://michito-web-limgi3puaq-uc.a.run.app,http://localhost:5000,http://localhost:5173,http://localhost:8080,http://localhost:3000,http://127.0.0.1:5000,http://127.0.0.1:5173,http://127.0.0.1:8080,http://127.0.0.1:3000"
+    "https://michito.app,https://www.michito.app,https://michito.co,https://www.michito.co,https://app.michito.co,https://michito-web-zqwn6zfnuq-uc.a.run.app,https://michito-web-limgi3puaq-uc.a.run.app,http://localhost:5000,http://localhost:5173,http://localhost:8080,http://localhost:3000,http://127.0.0.1:5000,http://127.0.0.1:5173,http://127.0.0.1:8080,http://127.0.0.1:3000"
 )
 allowed_origins = [o.strip() for o in allowed_origins_raw.split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins if allowed_origins else ["https://michito.co", "https://www.michito.co"],
+    allow_origins=allowed_origins if allowed_origins else ["https://michito.app", "https://www.michito.app"],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
