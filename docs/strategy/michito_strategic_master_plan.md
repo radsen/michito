@@ -750,7 +750,7 @@ sequenceDiagram
   > [Pagar con Nequi / PSE en Wompi]*"
 * **Instant Delivery**: Upon payment webhook approval, the bot attaches the formatted `.xlsx` file right into the chat.
 
-### Channel 2: Self-Serve Web Portal (`michito.co`)
+### Channel 2: Self-Serve Web Portal (`https://michito.app`)
 * Modern, responsive interface built with clean semantic HTML and Vanilla CSS.
 * **Interactive Filter Engine**: City, Sector (CIIU), Revenue bracket, Minimum EBITDA Margin checkbox, Clean Judicial Record checkbox.
 * **Dynamic Masked Table**: Displays real company names, verified EBITDA percentages, and blurred contact inboxes (`c****s.g****z@empresa.com.co`).
@@ -762,116 +762,42 @@ sequenceDiagram
 
 ---
 
-## 10. Detailed Phase-by-Phase Implementation Roadmap
+## 10. Production Status & Active Engineering Roadmap
+
+> **Single Source of Truth for Active Sprints:** See [`docs/ROADMAP.md`](../ROADMAP.md) for the live sprint board.
 
 ```text
-MICHITO ENGINEERING ROADMAP & PRODUCTION STATUS
-┌───────────────────────────────┬───────────────────────────────┐
-│ COMPLETED FOUNDATION (PHASES 1-7)                             │
-│ [x] Clean Architecture Core, Domain & Strict Fail-Fast DB    │
-│ [x] Socket SMTP Ping (0-Bounce Gate) & Catch-All Detector     │
-│ [x] SECOP II, DGCP Dominican Rep. 🇩🇴 & SERCOP Ecuador 🇪🇨      │
-│ [x] Tier 3 Underwriting (Audited EBITDA + Rama + BDME)        │
-│ [x] Multi-Key Customer Deduplication Ledger                   │
-│ [x] Automated 2x1 Replacement Guarantee Portal                │
-│ [x] Decoupled React 18 + Redux Web SPA with Bilingual i18n   │
-│ [x] Reusable UI Suite & Live Order Status Polling             │
-│ [x] 14 Multi-Scenario End-to-End Test Suite (206 Tests Pass)  │
-├───────────────────────────────┼───────────────────────────────┤
-│ REMAINING PRODUCTION RUNWAY TRACKS                            │
-│ [ ] Track A: Lightweight AI Agent Intelligence Suite (Gemini) │
-│ [ ] Track B: Statutory Footprint Harvesters (Fuel/Goods/Obras)│
-│ [ ] Track C: Production Containerization & Docker Compose     │
-│ [ ] Track D: Cloud SQL Provisioning & GSM Secrets (GCP)       │
-└───────────────────────────────┴───────────────────────────────┘
+MICHITO PRODUCTION STATUS (LIVE AT https://michito.app — DEC 11, 2026)
+┌────────────────────────────────────────────────────────────────────┐
+│ SHIPPED & LIVE IN PRODUCTION (PHASES 1–10 / TRACKS A.1, C, D)      │
+│ [x] Clean Architecture Core, PostgreSQL 16 Cloud SQL & GSM Secrets │
+│ [x] Multi-Country Statutory & Lakehouse Engine (🇨🇴 CO, 🇩🇴 DO, 🇪🇨 EC)│
+│ [x] 242k 🇩🇴 DGII Bulk Lakehouse + 3-Gate Verified Nightly Enricher │
+│ [x] Gemini Flash Parser, Relevance Reviewer & Model Failover       │
+│ [x] Live Wompi Checkout + Signed Webhook + AWS SES SMTP Email      │
+│ [x] React 18 SPA on https://michito.app + Tuxedo Cat Brand Assets  │
+│ [x] 414 Automated Unit, Integration & E2E Tests Passing            │
+├────────────────────────────────────────────────────────────────────┤
+│ ACTIVE NEXT SPRINT (DEC 21 – DEC 25, 2026 — AFTER HAT-TRICK WEEK)  │
+│ [ ] Sprint P1: Lean Admin Console v1 (/admin)                      │
+│ [ ] Sprint P2: Automated Monthly/Quarterly Open-Registry Refresher │
+│ [ ] Sprint P3: Phase C2 Selective P0 Enrichment & Quota Escalation │
+│ [ ] Sprint P4: Multi-Gateway International Payments (Stripe)       │
+└────────────────────────────────────────────────────────────────────┘
 ```
 
-### Completed Foundation (Phases 1 through 7) — 100% DONE
+### Active Upcoming Sprint (Dec 21 – Dec 25, 2026)
+*(Dec 14 – Dec 18, 2026 is allocated to Hat-Trick fixes while Michito operates autonomously in Production.)*
 
-- [x] **Phase 1: Clean Core & Universal Data Contracts**:
-  - Implemented domain entities (`Company`, `TaxId`, `FinancialReport`, `LeadOrder`).
-  - Created universal decoupled contracts (`UniversalProspectingRequest`, `LocationAllocation`).
-  - Added taxonomy normalization tables (`taxonomy_sectors`, `taxonomy_roles`, `taxonomy_locations`, `search_intent_queries`).
+1. **Lean Admin Console v1 (`/admin`)**: Protected browser command center for live Orders & Unit Economics, HITL Review Queue (Approve/Dismiss), and hot-reloaded `RuntimeSettingsService` controls.
+2. **Automated Layer 1 Open-Registry Refresher**: Scheduled Cloud Run Job to periodically refresh bulk government registries (🇩🇴 DGII RNC ZIP, 🇨🇴 Confecámaras RUES `c82u-588k`, 🇪🇨 SRI RUC) non-destructively.
+3. **Phase C Milestone C2 (Selective P0 Commercial Enrichment & Cost-Cap Human Escalation)**: Budget-capped commercial enrichment for buyer-requested P0 companies plus interactive Slack approval cards before exceeding free-tier API quotas in Production.
+4. **Multi-Gateway International Payments (Stripe + Wompi)**: Plug `StripePaymentGatewayAdapter` behind `PaymentGatewayPort` for USD / cross-border checkouts while keeping the buyer UI 100% provider-agnostic.
 
-- [x] **Phase 2: Verification Engine & Wompi Checkout**:
-  - Direct socket SMTP MX handshake (`RCPT TO`) preventing bounced emails.
-  - Branded multi-format generation (.csv, .xlsx, .pdf, .md).
-  - Wompi payment integration with SHA-256 HMAC timing-attack safe signature validation.
-
-- [x] **Phase 3: Public Registry Harvester & Deduplication Ledger**:
-  - Ingested public contracts from SECOP II Colombia 🇨🇴, DGCP Dominican Republic 🇩🇴, and SERCOP Ecuador 🇪🇨.
-  - Built persistent multi-key deduplication ledger (`deduplication_ledger.py`) indexing by phone, email, and tax ID.
-  - Built self-service 2x1 replacement portal (`/claim-replacement`) issuing instant replacement credits upon verified hard bounce.
-
-- [x] **Phase 4: Automated Solvency Underwriting & Referral Partner Commissions**:
-  - Audited EBITDA profitability scoring from Supersociedades filings.
-  - Real-time litigation screening against Rama Judicial dockets and Contraloría BDME fiscal records.
-  - Built Tinkko co-branded referral accounting engine with 25% revenue share settlement tracking.
-
-- [x] **Phase 5: Reusable Frontend Suite**:
-  - Built `TagPillInput` (smart tag addition, backspace removal, duplicate prevention).
-  - Built `GeoQuotaAllocator` (interactive multi-territory allocation across 🇨🇴, 🇩🇴, 🇪🇨, 🌎).
-  - Built `SectorSelector` (searchable 400+ CIIU economic activities).
-  - Built `ErrorBoundary` preventing screen crashes on unexpected runtime exceptions.
-
-- [x] **Phase 6: Universal Intake Experience**:
-  - Dual-mode intake: Visual Form Mode ⇄ AI Natural Language Agent Mode.
-  - Reactive pricing engine calculating tiered volume discounts across multiple currencies (COP, USD, DOP).
-  - Decoupled React 18 + Redux Toolkit SPA compiled with 0 build errors.
-
-- [x] **Phase 7: End-to-End Enterprise Scenario Walkthrough**:
-  - 14 comprehensive scenario tests verifying national, regional, cross-border, and replacement flows.
-  - Full backend test suite verified: 206 of 206 tests passing.
-  - Consolidated single canonical deliverable directory under `outputs/`.
-  - Replaced silent SQLite fallback with strict Fail-Fast relational database architecture.
-
----
-
-### Remaining Production Runway Tracks
-
-#### Track A: Lightweight AI Agent Intelligence Suite (Gemini Flash)
-- [ ] **A.1 Brief-to-Criteria Natural Language Parser (`POST /api/v1/prospecting/parse-brief`)**:
-  - Uses Gemini 1.5 Flash to transform natural language customer pitches into structured `UniversalProspectingRequest` criteria.
-  - Auto-selects CIIU codes, target job titles, and negative exclusion keywords.
-  - Logs natural language inputs to `search_intent_queries` table.
-- [ ] **A.2 Conversational WhatsApp Intake Agent**:
-  - Connects `clients/whatsapp/bot_service.py` to `main.py` webhook receiver.
-  - Parses freeform colloquial Colombian queries, creates orders, and delivers interactive teaser previews.
-- [ ] **A.3 Dynamic Hyper-Personalized 5-Touch Copywriter**:
-  - Enhances `dynamic_cadence_generator.py` to craft custom cold outreach referencing each prospect's won contracts or EBITDA profile.
-- [ ] **A.4 Statutory Regulatory NLP Extractor**:
-  - Ingests raw Spanish text and PDF resolutions from public licensing bulletins to extract designated operational directors and procurement managers.
-
-#### Track B: Statutory Operational Footprint Harvesters (Fuel, Procurement & Real Estate)
-- [ ] **B.1 Fuel & Energy Tender Harvester**:
-  - Targets industrial fuel, diesel (ACPM), and gasoline buyers via SECOP II fuel tenders and MinMinas/ANLA environmental storage filings.
-  - Captures Fleet Operations Heads, Logistics Directors, and Maintenance Chiefs.
-- [ ] **B.2 Goods Procurement & Supply Chain Harvester**:
-  - Ingests Chamber of Commerce Registro Único de Proponentes (RUP) technical staff filings.
-  - Identifies certified procurement heads (*Jefes de Compras*) and maps vendor onboarding channels (`proveedores@`, `compras@`).
-- [ ] **B.3 Commercial Real Estate & Urban Expansion Harvester**:
-  - Parses Curadurías Urbanas licensing bulletins across Bogotá, Medellín, and Cali.
-  - Captures Project Directors (*Directores de Obra*), Corporate Real Estate Heads (*Gerentes de Expansión*), and property owners.
-- [ ] **B.4 Private Commercial Enterprise Harvester**:
-  - Connects to official open data portal `datos.gov.co` dataset `jgik-6c4w` (10,000 largest private commercial companies in Colombia 🇨🇴).
-  - Unlocks commercial enterprises that do not participate in government contracting.
-
-#### Track C: Production Containerization & Local Dev Parity (DevOps)
-- [ ] **C.1 Multi-Stage Backend Dockerfile**:
-  - Minimal Python 3.13 slim container with non-root user (`michito`) and cached dependencies.
-- [ ] **C.2 Production Web Client Dockerfile**:
-  - Multi-stage build with Node 20 builder and Nginx Alpine runtime with `/api` reverse proxying.
-- [ ] **C.3 Canonical `docker-compose.yml`**:
-  - Orchestrates PostgreSQL 16 (persistent volume), FastAPI backend, Order Worker Daemon, and Nginx frontend.
-
-#### Track D: Cloud SQL & Secrets Infrastructure (Google Cloud Platform)
-- [ ] **D.1 Cloud SQL Provisioning & Migration**:
-  - Provisioning manifests for PostgreSQL 16 on Google Cloud SQL with automated backups.
-  - Cloud SQL Auth Proxy configuration for secure Unix socket access.
-- [ ] **D.2 Google Secret Manager (GSM) Integration**:
-  - Secret bindings for live production keys (Wompi, Meta WhatsApp, Gemini API, database URL).
-- [ ] **D.3 Cloud Run Automated Deployment**:
-  - Automated deployment script (`deploy-cloud-run.sh`) with dedicated VPC connector for Port 25 outbound SMTP verification.
+### Post-Sprint Backlog (January 2027+)
+- **Conversational WhatsApp Cloud API Bot** (pending Chiketto SAS Meta Business API verification).
+- **Regional Registry Adapters**: 🇲🇽 Mexico (`DENUE`/`SAT`), 🇵🇪 Peru (`SUNAT`), 🇨🇱 Chile (`SII`).
+- **Automated DIAN Electronic Invoicing** for paid Production orders.
 
 ---
 
@@ -880,7 +806,7 @@ MICHITO ENGINEERING ROADMAP & PRODUCTION STATUS
 1. **Colombian Statutory Transparency (Ley 1712 de 2014)**: Financial statements, corporate registrations, and public contract bids are statutory open public records under Colombian law.
 2. **Habeas Data Corporate Exemption (Ley 1581 de 2012 & Decreto 1377 de 2013)**: The data processed by Michito strictly relates to corporate legal entities (*personas jurídicas*) and public commercial roles (*Representante Legal*, *Directivos*). Sensitive personal private data is strictly excluded.
 3. **Public Judicial Proceedings**: Records of the Judicial Branch (Rama Judicial) are public under Article 74 of the Political Constitution of Colombia.
-4. **Immediate Automated Opt-Out**: Any corporate representative may request instantaneous removal or suppression of their corporate listing via an automated 1-click link (`michito.co/opt-out`).
+4. **Immediate Automated Opt-Out**: Any corporate representative may request instantaneous removal or suppression of their corporate listing via an automated 1-click link (`https://michito.app/opt-out`).
 5. **Zero LinkedIn Terms Violation**: No automated crawlers, headless browsers, or scraping bots interact with LinkedIn. All discovery is executed via public search engine indexing (Google X-Ray) and direct SMTP mail server handshakes.
 
 ---
