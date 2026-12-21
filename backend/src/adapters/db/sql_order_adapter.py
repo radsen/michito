@@ -1242,7 +1242,7 @@ class SqlOrderAdapter:
             # 3. Upsert Role Link
             role_id = f"ROLE_{company_id}_{individual_id}"
             if len(role_id) > 64:
-                role_id = f"ROLE_{hashlib.md5(role_id.encode()).hexdigest()}"
+                role_id = f"ROLE_{hashlib.md5(role_id.encode(), usedforsecurity=False).hexdigest()}"
             role = session.get(CompanyIndividualRoleModel, role_id)
             role_title = lead.get("decision_maker_title") or "Representante Legal"
             role_lower = role_title.lower()
@@ -1299,7 +1299,7 @@ class SqlOrderAdapter:
             for e_val in emails_to_persist:
                 channel_email_id = f"CH_EMAIL_{e_val}"
                 if len(channel_email_id) > 64:
-                    channel_email_id = f"CH_EM_{hashlib.md5(e_val.encode()).hexdigest()}"
+                    channel_email_id = f"CH_EM_{hashlib.md5(e_val.encode(), usedforsecurity=False).hexdigest()}"
                 ch_email = session.get(ContactChannelModel, channel_email_id)
                 if not ch_email:
                     ch_email = session.query(ContactChannelModel).filter_by(normalized_value=e_val).first()
@@ -1338,7 +1338,7 @@ class SqlOrderAdapter:
 
                 link_ind_email_id = f"LNK_IND_{individual_id}_{channel_email_id}"
                 if len(link_ind_email_id) > 64:
-                    link_ind_email_id = f"LNK_IND_{hashlib.md5(link_ind_email_id.encode()).hexdigest()}"
+                    link_ind_email_id = f"LNK_IND_{hashlib.md5(link_ind_email_id.encode(), usedforsecurity=False).hexdigest()}"
                 if not session.get(IndividualChannelLinkModel, link_ind_email_id):
                     session.add(IndividualChannelLinkModel(
                         link_id=link_ind_email_id,
@@ -1350,7 +1350,7 @@ class SqlOrderAdapter:
 
                 link_co_email_id = f"LNK_CO_{company_id}_{channel_email_id}"
                 if len(link_co_email_id) > 64:
-                    link_co_email_id = f"LNK_CO_{hashlib.md5(link_co_email_id.encode()).hexdigest()}"
+                    link_co_email_id = f"LNK_CO_{hashlib.md5(link_co_email_id.encode(), usedforsecurity=False).hexdigest()}"
                 if not session.get(CompanyChannelLinkModel, link_co_email_id):
                     session.add(CompanyChannelLinkModel(
                         link_id=link_co_email_id,
@@ -1382,7 +1382,7 @@ class SqlOrderAdapter:
                 seen_phone_channel_ids.add(digits_phone)
                 channel_phone_id = f"CH_PHONE_{country}_{digits_phone}"
                 if len(channel_phone_id) > 64:
-                    channel_phone_id = f"CH_PH_{hashlib.md5(channel_phone_id.encode()).hexdigest()}"
+                    channel_phone_id = f"CH_PH_{hashlib.md5(channel_phone_id.encode(), usedforsecurity=False).hexdigest()}"
                 ch_phone = session.get(ContactChannelModel, channel_phone_id)
                 if not ch_phone:
                     ch_phone = session.query(ContactChannelModel).filter_by(normalized_value=digits_phone).first()
@@ -1424,7 +1424,7 @@ class SqlOrderAdapter:
 
                 link_ind_phone_id = f"LNK_IND_{individual_id}_{channel_phone_id}"
                 if len(link_ind_phone_id) > 64:
-                    link_ind_phone_id = f"LNK_IND_{hashlib.md5(link_ind_phone_id.encode()).hexdigest()}"
+                    link_ind_phone_id = f"LNK_IND_{hashlib.md5(link_ind_phone_id.encode(), usedforsecurity=False).hexdigest()}"
                 if not session.get(IndividualChannelLinkModel, link_ind_phone_id):
                     session.add(IndividualChannelLinkModel(
                         link_id=link_ind_phone_id,
@@ -1436,7 +1436,7 @@ class SqlOrderAdapter:
 
                 link_co_phone_id = f"LNK_CO_{company_id}_{channel_phone_id}"
                 if len(link_co_phone_id) > 64:
-                    link_co_phone_id = f"LNK_CO_{hashlib.md5(link_co_phone_id.encode()).hexdigest()}"
+                    link_co_phone_id = f"LNK_CO_{hashlib.md5(link_co_phone_id.encode(), usedforsecurity=False).hexdigest()}"
                 if not session.get(CompanyChannelLinkModel, link_co_phone_id):
                     session.add(CompanyChannelLinkModel(
                         link_id=link_co_phone_id,
@@ -2458,7 +2458,7 @@ class SqlOrderAdapter:
         c_code = (country_code or "ALL").strip().upper()
         sec_key = (target_sector_id or "all").strip().lower()[:64]
         raw_rule_key = f"{sec_key}:{c_code}:{rule_type}:{clean_term}"
-        rule_id = f"excl_{hashlib.md5(raw_rule_key.encode()).hexdigest()[:16]}"
+        rule_id = f"excl_{hashlib.md5(raw_rule_key.encode(), usedforsecurity=False).hexdigest()[:16]}"
         try:
             with self._get_session() as session:
                 sec_id = target_sector_id.strip().lower()[:64] if target_sector_id else None
