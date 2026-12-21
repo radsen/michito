@@ -338,7 +338,7 @@ class GooglePlacesDiscoveryAdapter:
                         pass
 
                 place_id = str(p.get("id") or "")
-                fallback_id = f"GP-{hashlib.md5(f'{c_code}:{place_id or company_name}'.encode('utf-8')).hexdigest()[:10].upper()}"
+                fallback_id = f"GP-{hashlib.md5(f'{c_code}:{place_id or company_name}'.encode('utf-8'), usedforsecurity=False).hexdigest()[:10].upper()}"
                 tax_id = matched_tax_id or fallback_id
                 if tax_id in excluded or tax_id in seen_keys:
                     continue
