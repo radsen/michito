@@ -36,7 +36,6 @@ export const AdminSettingsTab: React.FC = () => {
       setSaveError("");
       await updateAdminSettings(localSettings).unwrap();
       setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 3000);
       refetch();
     } catch (err: any) {
       setSaveError(dict.admin?.saveError || "Failed to save settings.");
