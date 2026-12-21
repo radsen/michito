@@ -3258,7 +3258,7 @@ class SqlOrderAdapter:
                     ch_obj.verified_at = now
                 else:
                     import hashlib as _hl
-                    ch_id = f"ch_{_hl.md5(f'{channel_type}:{norm}'.encode('utf-8')).hexdigest()[:16]}"
+                    ch_id = f"ch_{_hl.md5(f'{channel_type}:{norm}'.encode('utf-8'), usedforsecurity=False).hexdigest()[:16]}"
                     try:
                         with session.begin_nested():
                             ch_obj = ContactChannelModel(
