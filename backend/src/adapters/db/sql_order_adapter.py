@@ -3377,3 +3377,119 @@ class SqlOrderAdapter:
 
 
 
+
+    def list_admin_orders(self, status: Optional[str] = None, country: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
+        limit = max(1, min(limit, 200))
+        with self._get_session() as session:
+            query = select(OrderModel).order_by(OrderModel.created_at.desc())
+            if status:
+                query = query.where(func.upper(OrderModel.status) == status.upper())
+            if country:
+                query = query.where(func.upper(OrderModel.country) == country.upper())
+            query = query.limit(limit)
+            results = session.execute(query).scalars().all()
+
+            orders = []
+            total_gross_revenue_cop = 0.0
+            total_estimated_cost_cop = 0.0
+            total_net_margin_cop = 0.0
+            total_orders = 0
+            paid_orders = 0
+            pending_hitl_orders = 0
+            failed_orders = 0
+            yield_pcts = []
+
+            for row in results:
+                order_id = row.order_id
+                r_status = row.status
+                payment_status = row.payment_status
+                client_name = row.client_name
+                client_email = row.client_email
+                r_country = row.country
+                city = row.city
+                campaign_id = row.campaign_id
+                tier = row.tier
+                currency = row.payment_currency
+                directionality = row.directionality
+
+                requested_leads = row.requested_limit
+                verified_yield = row.verified_yield
+                if verified_yield in (0, None):
+                    verified_yield = row.delivery_total_qualified or 0
+                
+                if requested_leads and requested_leads > 0:
+                    yield_pct = round((verified_yield / requested_leads) * 100, 1)
+                else:
+                    yield_pct = 0.0
+                
+                payment_amount_in_cents = row.payment_amount_in_cents or 0
+                gross_revenue_cop = payment_amount_in_cents
+                if currency == 'COP':
+                    gross_revenue_cop = payment_amount_in_cents / 100.0
+
+                metrics = row.metrics or {}
+                estimated_api_cost_cop = metrics.get('api_cost', 0.0) or 0.0
+
+                net_margin_cop = round(gross_revenue_cop - estimated_api_cost_cop, 2)
+                if gross_revenue_cop > 0:
+                    net_margin_pct = round((net_margin_cop / gross_revenue_cop) * 100, 1)
+                else:
+                    net_margin_pct = 0.0
+
+                created_at = row.created_at.isoformat() if row.created_at else None
+                completed_at = row.completed_at.isoformat() if row.completed_at else None
+                error_message = row.error_message
+
+                orders.append({
+                    "order_id": order_id,
+                    "status": r_status,
+                    "payment_status": payment_status,
+                    "client_name": client_name,
+                    "client_email": client_email,
+                    "country": r_country,
+                    "city": city,
+                    "campaign_id": campaign_id,
+                    "tier": tier,
+                    "currency": currency,
+                    "directionality": directionality,
+                    "requested_leads": requested_leads,
+                    "verified_yield": verified_yield,
+                    "yield_pct": yield_pct,
+                    "gross_revenue_cop": gross_revenue_cop,
+                    "estimated_api_cost_cop": estimated_api_cost_cop,
+                    "net_margin_cop": net_margin_cop,
+                    "net_margin_pct": net_margin_pct,
+                    "created_at": created_at,
+                    "completed_at": completed_at,
+                    "error_message": error_message,
+                })
+
+                total_orders += 1
+                if payment_status == 'paid':
+                    paid_orders += 1
+                if r_status == 'pending_hitl':
+                    pending_hitl_orders += 1
+                if r_status == 'failed':
+                    failed_orders += 1
+                
+                total_gross_revenue_cop += gross_revenue_cop
+                total_estimated_cost_cop += estimated_api_cost_cop
+                total_net_margin_cop += net_margin_cop
+                if yield_pct > 0:
+                    yield_pcts.append(yield_pct)
+
+            avg_yield_pct = sum(yield_pcts) / len(yield_pcts) if yield_pcts else 0.0
+
+            summary = {
+                "total_orders": total_orders,
+                "paid_orders": paid_orders,
+                "pending_hitl_orders": pending_hitl_orders,
+                "failed_orders": failed_orders,
+                "total_gross_revenue_cop": total_gross_revenue_cop,
+                "total_estimated_cost_cop": total_estimated_cost_cop,
+                "total_net_margin_cop": total_net_margin_cop,
+                "avg_yield_pct": round(avg_yield_pct, 1)
+            }
+
+            return {"status": "success", "count": len(orders), "summary": summary, "orders": orders}
+

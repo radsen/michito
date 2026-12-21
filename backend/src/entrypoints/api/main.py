@@ -2403,6 +2403,13 @@ def update_admin_runtime_settings(request: Request, payload: Dict[str, Any]):
     }
 
 
+@app.get("/api/v1/admin/orders")
+def get_admin_orders(request: Request, status: Optional[str] = Query(None), country: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=200)):
+    """Lists prospecting orders with aggregated unit economics for the admin console."""
+    _verify_admin_api_key(request)
+    result = sql_adapter.list_admin_orders(status=status, country=country, limit=limit)
+    return result
+
 @app.get("/api/v1/admin/hitl")
 def list_admin_hitl_reviews(request: Request, status: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=200)):
     """Lists exception-only Human-In-The-Loop review items (open, resolved, or dismissed)."""
