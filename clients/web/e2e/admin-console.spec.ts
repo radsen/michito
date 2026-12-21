@@ -22,7 +22,11 @@ test.describe("Admin Console", () => {
   };
 
   test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('michito_lang', 'en_US');
+    });
     // Setup API mocks
+    await page.route("**/api/v1/fx/trm", (route) => route.fulfill({ status: 200, body: JSON.stringify({ trm_usd: 4000, trm_dop: 70 }) }));
     await page.route("**/api/v1/admin/settings", async (route) => {
       const request = route.request();
       const apiKey = request.headers()["x-admin-api-key"];
