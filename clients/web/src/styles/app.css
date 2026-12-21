@@ -7887,3 +7887,155 @@ main {
 .admin-settings-group:not(.admin-kill-switches) .admin-toggle input:checked + .admin-slider {
   background-color: #4caf50;
 }
+
+/* Admin Console Additions (Orders & HITL) */
+.admin-filters {
+  display: flex;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.admin-select {
+  background: var(--bg-dark);
+  border: 1px solid var(--border-color);
+  color: #fff;
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 0.9rem;
+}
+
+.admin-btn-refresh {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.admin-kpi-container {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.admin-kpi-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  padding: 16px;
+  border-radius: 8px;
+}
+
+.admin-kpi-card h4 {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.admin-kpi-card p {
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.admin-table-container {
+  overflow-x: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.admin-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.admin-table th, .admin-table td {
+  text-align: left;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.admin-table th {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.admin-table td {
+  font-size: 0.9rem;
+}
+
+.admin-badge {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.badge-success { background: rgba(16, 185, 129, 0.2); color: #10b981; }
+.badge-warning { background: rgba(245, 158, 11, 0.2); color: #f59e0b; }
+.badge-danger { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
+.badge-primary { background: rgba(59, 130, 246, 0.2); color: #3b82f6; }
+
+.admin-hitl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-hitl-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.admin-hitl-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.admin-hitl-card-body p {
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+
+.admin-hitl-payload {
+  background: var(--bg-dark);
+  padding: 12px;
+  border-radius: 6px;
+  margin: 12px 0;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.admin-hitl-payload pre {
+  font-size: 0.8rem;
+  color: #a3a3a3;
+  margin: 0;
+}
+
+.admin-hitl-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.admin-btn-approve {
+  background: rgba(16, 185, 129, 0.2);
+  color: #10b981;
+}
+
+.admin-btn-approve:hover {
+  background: rgba(16, 185, 129, 0.3);
+}
+
+.admin-btn-dismiss {
+  background: rgba(239, 68, 68, 0.2);
+  color: #ef4444;
+}
+
+.admin-btn-dismiss:hover {
+  background: rgba(239, 68, 68, 0.3);
+}

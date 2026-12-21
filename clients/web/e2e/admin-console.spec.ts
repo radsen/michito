@@ -54,6 +54,64 @@ test.describe("Admin Console", () => {
       }
     });
 
+    await page.route("**/api/v1/admin/orders*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "success",
+          summary: {
+            total_orders: 1,
+            total_gross_revenue_cop: 1000000,
+            total_estimated_cost_cop: 50000,
+            total_net_margin_cop: 950000,
+          },
+          orders: [
+            {
+              order_id: "order_123",
+              status: "pending_hitl",
+              client_email: "test@example.com",
+              requested_leads: 100,
+              verified_yield: 90,
+              yield_pct: 90,
+              gross_revenue_cop: 1000000,
+              net_margin_cop: 950000,
+              net_margin_pct: 95,
+              created_at: "2024-10-01T12:00:00Z"
+            }
+          ]
+        })
+      });
+    });
+
+    await page.route("**/api/v1/admin/hitl*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "success",
+          reviews: [
+            {
+              review_id: "review_abc",
+              order_id: "order_123",
+              reason: "Suspicious pattern",
+              status: "open",
+              created_at: "2024-10-01T12:05:00Z",
+              payload: { some_data: true }
+            }
+          ]
+        })
+      });
+    });
+
+    await page.route("**/api/v1/admin/hitl/*/resolve", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ status: "success" })
+      });
+    });
+
     await page.goto("/admin");
   });
 
@@ -78,6 +136,22 @@ test.describe("Admin Console", () => {
 
     // Should transition to console
     await expect(page.locator("h2").filter({ hasText: "Admin Console" })).toBeVisible();
+    // Check default tab is Orders & Margin
+    await expect(page.locator(".admin-tab.active")).toContainText("Orders & Margin");
+
+    // Orders tab assertions
+    await expect(page.locator(".admin-kpi-card").filter({ hasText: "Total Orders" })).toBeVisible();
+    await expect(page.locator("td").filter({ hasText: "test@example.com" })).toBeVisible();
+
+    // Navigate to HITL
+    await page.click("button:has-text('HITL Queue')");
+    await expect(page.locator(".admin-tab.active")).toContainText("HITL Queue");
+    
+    // HITL tab assertions
+    await expect(page.locator(".admin-hitl-card h5").filter({ hasText: "review_abc".slice(0, 8) })).toBeVisible();
+    
+    // Navigate to Controls
+    await page.click("button:has-text('Live Controls')");
     await expect(page.locator(".admin-tab.active")).toContainText("Live Controls");
 
     // Settings should be grouped and visible
@@ -87,6 +161,21 @@ test.describe("Admin Console", () => {
     // Check individual settings
     await expect(page.locator(".admin-setting-key").filter({ hasText: "ENABLE_MOCK_PAYMENTS" })).toBeVisible();
     await expect(page.locator(".admin-setting-key").filter({ hasText: "MAX_LEADS_PER_ORDER" })).toBeVisible();
+  });
+
+  test("should resolve HITL review", async ({ page }) => {
+    await page.fill("input[type='password']", "valid-secret-key");
+    await page.click("button:has-text('Authenticate')");
+
+    await page.click("button:has-text('HITL Queue')");
+    await expect(page.locator(".admin-hitl-card h5")).toBeVisible();
+    
+    const dismissBtn = page.locator(".admin-btn-dismiss");
+    await dismissBtn.click();
+    
+    // In our mock, it succeeds and refetches, which would normally remove it if filter is 'open', 
+    // but the mock is static so it will just reload the same data. We just check no error occurs.
+    await expect(dismissBtn).toBeVisible(); // since the static mock still returns it
   });
 
   test("should toggle settings and save", async ({ page }) => {

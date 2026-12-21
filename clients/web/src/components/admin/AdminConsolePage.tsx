@@ -3,6 +3,8 @@ import { useSelector } from "react-redux";
 import { RootState } from "../../store";
 import { michitoApi, useLazyGetAdminSettingsQuery } from "../../store/api/michitoApi";
 import { AdminSettingsTab } from "./AdminSettingsTab";
+import { AdminOrdersTab } from "./AdminOrdersTab";
+import { AdminHitlTab } from "./AdminHitlTab";
 import { useDispatch } from "react-redux";
 
 interface AdminConsolePageProps {
@@ -17,6 +19,7 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onBack }) =>
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   
+  const [activeTab, setActiveTab] = useState<"orders" | "hitl" | "controls">("orders");
   const [triggerGetAdminSettings, { isFetching }] = useLazyGetAdminSettingsQuery();
 
   useEffect(() => {
@@ -90,8 +93,24 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onBack }) =>
           <h2>{dict.admin?.consoleTitle || "Admin Console"}</h2>
         </div>
         <div className="admin-tabs">
-          <button className="admin-tab active">{dict.admin?.controlsTab || "Live Controls"}</button>
-          {/* Other tabs can be added here in the future */}
+          <button 
+            className={`admin-tab ${activeTab === "orders" ? "active" : ""}`}
+            onClick={() => setActiveTab("orders")}
+          >
+            {dict.admin?.orders?.tabTitle || "Orders & Margin"}
+          </button>
+          <button 
+            className={`admin-tab ${activeTab === "hitl" ? "active" : ""}`}
+            onClick={() => setActiveTab("hitl")}
+          >
+            {dict.admin?.hitl?.tabTitle || "HITL Queue"}
+          </button>
+          <button 
+            className={`admin-tab ${activeTab === "controls" ? "active" : ""}`}
+            onClick={() => setActiveTab("controls")}
+          >
+            {dict.admin?.controlsTab || "Live Controls"}
+          </button>
         </div>
         <div className="admin-header-right">
           <button className="admin-signout-btn" onClick={handleSignOut}>
@@ -100,7 +119,9 @@ export const AdminConsolePage: React.FC<AdminConsolePageProps> = ({ onBack }) =>
         </div>
       </header>
       <main className="admin-main">
-        <AdminSettingsTab />
+        {activeTab === "orders" && <AdminOrdersTab />}
+        {activeTab === "hitl" && <AdminHitlTab />}
+        {activeTab === "controls" && <AdminSettingsTab />}
       </main>
     </div>
   );

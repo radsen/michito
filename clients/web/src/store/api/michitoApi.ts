@@ -314,15 +314,36 @@ export interface AdminSettingsResponse {
 export interface AdminOrderItem {
   order_id: string;
   status: string;
-  created_at: string;
-  total_price: number;
-  total_qualified: number;
+  payment_status: string;
+  client_name: string;
   client_email: string;
+  country: string;
+  city: string;
+  campaign_id: string;
+  tier: number;
+  currency: string;
+  directionality: string;
+  requested_leads: number;
+  verified_yield: number;
+  yield_pct: number;
+  gross_revenue_cop: number;
+  estimated_api_cost_cop: number;
+  net_margin_cop: number;
+  net_margin_pct: number;
+  created_at: string;
+  completed_at: string;
+  error_message: string;
 }
 
 export interface AdminOrdersSummary {
   total_orders: number;
-  total_revenue: number;
+  paid_orders: number;
+  pending_hitl_orders: number;
+  failed_orders: number;
+  total_gross_revenue_cop: number;
+  total_estimated_cost_cop: number;
+  total_net_margin_cop: number;
+  avg_yield_pct: number;
 }
 
 export interface AdminOrdersResponse {
@@ -347,7 +368,7 @@ export interface AdminHitlListResponse {
 
 export interface AdminHitlResolvePayload {
   reviewId: string;
-  action: "approve" | "reject";
+  action: string;
   override_data?: any;
 }
 
@@ -510,18 +531,30 @@ export const michitoApi = createApi({
       }),
       invalidatesTags: ["AdminSettings"],
     }),
-    getAdminOrders: builder.query<AdminOrdersResponse, void>({
-      query: () => ({
-        url: "/admin/orders",
-        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
-      }),
+    getAdminOrders: builder.query<AdminOrdersResponse, { status?: string; limit?: number } | void>({
+      query: (params) => {
+        const queryParams = new URLSearchParams();
+        if (params?.status) queryParams.append("status", params.status);
+        if (params?.limit) queryParams.append("limit", params.limit.toString());
+        const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
+        return {
+          url: `/admin/orders${queryString}`,
+          headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+        };
+      },
       providesTags: ["AdminOrders"],
     }),
-    getAdminHitl: builder.query<AdminHitlListResponse, void>({
-      query: () => ({
-        url: "/admin/hitl",
-        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
-      }),
+    getAdminHitl: builder.query<AdminHitlListResponse, { status?: string; limit?: number } | void>({
+      query: (params) => {
+        const queryParams = new URLSearchParams();
+        if (params?.status) queryParams.append("status", params.status);
+        if (params?.limit) queryParams.append("limit", params.limit.toString());
+        const queryString = queryParams.toString() ? `?${queryParams.toString()}` : "";
+        return {
+          url: `/admin/hitl${queryString}`,
+          headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+        };
+      },
       providesTags: ["AdminHitl"],
     }),
     resolveAdminHitl: builder.mutation<{ status: string }, AdminHitlResolvePayload>({

@@ -19,7 +19,33 @@
     "saveBtn": "Save Settings",
     "saveSuccess": "Saved!",
     "saveError": "Failed to save settings.",
-    "fetchError": "Error loading settings."
+    "fetchError": "Error loading settings.",
+    "orders": {
+      "tabTitle": "Orders & Margin",
+      "allStatuses": "All Statuses",
+      "refresh": "Refresh",
+      "loading": "Loading orders...",
+      "error": "Error loading orders.",
+      "totalOrders": "Total Orders",
+      "grossRevenue": "Gross Revenue",
+      "estimatedCost": "Estimated AI/API Cost",
+      "netMargin": "Net Margin",
+      "noData": "No orders found."
+    },
+    "hitl": {
+      "tabTitle": "HITL Queue",
+      "allStatuses": "All Statuses",
+      "refresh": "Refresh",
+      "loading": "Loading HITL queue...",
+      "error": "Error loading HITL queue.",
+      "noData": "No reviews pending.",
+      "reviewId": "Review ID",
+      "orderId": "Order ID",
+      "reason": "Reason",
+      "date": "Date",
+      "approveExclusions": "Approve Exclusions",
+      "dismiss": "Dismiss"
+    }
   },
   "common": {
     "back": "Back",

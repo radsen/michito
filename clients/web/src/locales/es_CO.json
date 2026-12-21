@@ -19,7 +19,33 @@
     "saveBtn": "Guardar Ajustes",
     "saveSuccess": "¡Guardado!",
     "saveError": "Error al guardar ajustes.",
-    "fetchError": "Error al cargar ajustes."
+    "fetchError": "Error al cargar ajustes.",
+    "orders": {
+      "tabTitle": "Pedidos y Margen",
+      "allStatuses": "Todos los Estados",
+      "refresh": "Actualizar",
+      "loading": "Cargando pedidos...",
+      "error": "Error al cargar pedidos.",
+      "totalOrders": "Total de Pedidos",
+      "grossRevenue": "Ingreso Bruto",
+      "estimatedCost": "Costo Estimado AI/API",
+      "netMargin": "Margen Neto",
+      "noData": "No se encontraron pedidos."
+    },
+    "hitl": {
+      "tabTitle": "Cola HITL",
+      "allStatuses": "Todos los Estados",
+      "refresh": "Actualizar",
+      "loading": "Cargando cola HITL...",
+      "error": "Error al cargar cola HITL.",
+      "noData": "No hay revisiones pendientes.",
+      "reviewId": "ID Revisión",
+      "orderId": "ID Pedido",
+      "reason": "Razón",
+      "date": "Fecha",
+      "approveExclusions": "Aprobar Exclusiones",
+      "dismiss": "Descartar"
+    }
   },
   "common": {
     "back": "Volver",
