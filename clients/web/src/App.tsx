@@ -19,6 +19,7 @@ import { TermsPage } from "./components/legal/TermsPage";
 import { WompiCheckoutModal } from "./components/payment/WompiCheckoutModal";
 import { Footer } from "./components/layout/Footer";
 import { MobileStickyCta } from "./components/layout/MobileStickyCta";
+import { AdminConsolePage } from "./components/admin/AdminConsolePage";
 
 export const App: React.FC = () => {
   const dispatch = useDispatch();
@@ -51,6 +52,7 @@ export const App: React.FC = () => {
     if (p === "/rastrear" || p === "/track") return "/track";
     if (p === "/terminos" || p === "/terms") return "/terms";
     if (p === "/solicitar" || p === "/request") return "/request";
+    if (p === "/admin") return "/admin";
     return p;
   };
 
@@ -64,6 +66,7 @@ export const App: React.FC = () => {
     } catch {
       // fallback
     }
+    if (window.location.pathname === "/admin") return "/admin";
     return "/";
   });
 
@@ -154,7 +157,9 @@ export const App: React.FC = () => {
       <Navbar onNavigate={navigate} currentPath={currentPath} />
 
       <main>
-        {currentPath === "/track" ? (
+        {currentPath === "/admin" ? (
+          <AdminConsolePage onBack={() => navigate("/")} />
+        ) : currentPath === "/track" ? (
           <TrackOrderPage
             onBack={() => navigate("/")}
             initialOrderId={queryOrderId}

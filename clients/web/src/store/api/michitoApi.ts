@@ -298,10 +298,63 @@ export interface PricingCatalogResponse {
   products: any[];
 }
 
+export interface AdminRuntimeSetting {
+  key: string;
+  value: any;
+  type: string;
+  description: string;
+  group: string;
+}
+
+export interface AdminSettingsResponse {
+  status: string;
+  settings: AdminRuntimeSetting[];
+}
+
+export interface AdminOrderItem {
+  order_id: string;
+  status: string;
+  created_at: string;
+  total_price: number;
+  total_qualified: number;
+  client_email: string;
+}
+
+export interface AdminOrdersSummary {
+  total_orders: number;
+  total_revenue: number;
+}
+
+export interface AdminOrdersResponse {
+  status: string;
+  summary: AdminOrdersSummary;
+  orders: AdminOrderItem[];
+}
+
+export interface AdminHitlItem {
+  review_id: string;
+  order_id: string;
+  reason: string;
+  status: string;
+  created_at: string;
+  payload: any;
+}
+
+export interface AdminHitlListResponse {
+  status: string;
+  reviews: AdminHitlItem[];
+}
+
+export interface AdminHitlResolvePayload {
+  reviewId: string;
+  action: "approve" | "reject";
+  override_data?: any;
+}
+
 export const michitoApi = createApi({
   reducerPath: "michitoApi",
   baseQuery: fetchBaseQuery({ baseUrl: "/api/v1" }),
-  tagTypes: ["Campaigns", "Order", "Partner", "TaxonomySectors", "TaxonomyRoles"],
+  tagTypes: ["Campaigns", "Order", "Partner", "TaxonomySectors", "TaxonomyRoles", "AdminSettings", "AdminOrders", "AdminHitl"],
   endpoints: (builder) => ({
     getPricingCatalog: builder.query<PricingCatalogResponse, string | void>({
       query: (currency = "COP") => `/pricing/catalog?currency=${currency || "COP"}`,
@@ -441,6 +494,45 @@ export const michitoApi = createApi({
         },
       }),
     }),
+    getAdminSettings: builder.query<AdminSettingsResponse, void>({
+      query: () => ({
+        url: "/admin/settings",
+        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+      }),
+      providesTags: ["AdminSettings"],
+    }),
+    updateAdminSettings: builder.mutation<{ status: string; settings: AdminRuntimeSetting[] }, Record<string, any>>({
+      query: (body) => ({
+        url: "/admin/settings",
+        method: "PATCH",
+        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+        body,
+      }),
+      invalidatesTags: ["AdminSettings"],
+    }),
+    getAdminOrders: builder.query<AdminOrdersResponse, void>({
+      query: () => ({
+        url: "/admin/orders",
+        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+      }),
+      providesTags: ["AdminOrders"],
+    }),
+    getAdminHitl: builder.query<AdminHitlListResponse, void>({
+      query: () => ({
+        url: "/admin/hitl",
+        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+      }),
+      providesTags: ["AdminHitl"],
+    }),
+    resolveAdminHitl: builder.mutation<{ status: string }, AdminHitlResolvePayload>({
+      query: ({ reviewId, ...body }) => ({
+        url: `/admin/hitl/${reviewId}/resolve`,
+        method: "POST",
+        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+        body,
+      }),
+      invalidatesTags: ["AdminHitl"],
+    }),
   }),
 });
 
@@ -473,5 +565,11 @@ export const {
   useGetTrmRatesQuery,
   useLazyGetTrmRatesQuery,
   useLazyConvertFxQuery,
+  useGetAdminSettingsQuery,
+  useLazyGetAdminSettingsQuery,
+  useUpdateAdminSettingsMutation,
+  useGetAdminOrdersQuery,
+  useGetAdminHitlQuery,
+  useResolveAdminHitlMutation,
 } = michitoApi;
 

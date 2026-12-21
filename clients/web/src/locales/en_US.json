@@ -8,7 +8,21 @@
     "trackOrder": "Track Order",
     "cta": "Order Batch"
   },
+  "admin": {
+    "loginTitle": "Operator Access",
+    "apiKeyPlaceholder": "Enter X-Admin-Api-Key...",
+    "loginBtn": "Authenticate",
+    "loginError": "Invalid or unauthorized API key.",
+    "consoleTitle": "Admin Console",
+    "controlsTab": "Live Controls",
+    "signOut": "Sign Out",
+    "saveBtn": "Save Settings",
+    "saveSuccess": "Saved!",
+    "saveError": "Failed to save settings.",
+    "fetchError": "Error loading settings."
+  },
   "common": {
+    "back": "Back",
     "copy": "Copy",
     "copied": "Copied!",
     "close": "Close",

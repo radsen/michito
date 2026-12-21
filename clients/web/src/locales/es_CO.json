@@ -8,7 +8,21 @@
     "trackOrder": "Rastrear",
     "cta": "Pedir Lote"
   },
+  "admin": {
+    "loginTitle": "Acceso de Operador",
+    "apiKeyPlaceholder": "Ingrese X-Admin-Api-Key...",
+    "loginBtn": "Autenticar",
+    "loginError": "API key inválida o no autorizada.",
+    "consoleTitle": "Consola de Administración",
+    "controlsTab": "Controles en Vivo",
+    "signOut": "Cerrar Sesión",
+    "saveBtn": "Guardar Ajustes",
+    "saveSuccess": "¡Guardado!",
+    "saveError": "Error al guardar ajustes.",
+    "fetchError": "Error al cargar ajustes."
+  },
   "common": {
+    "back": "Volver",
     "copy": "Copiar",
     "copied": "¡Copiado!",
     "close": "Cerrar",

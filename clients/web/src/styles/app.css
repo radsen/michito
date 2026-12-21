@@ -7602,3 +7602,288 @@ main {
   justify-content: flex-end;
   gap: 10px;
 }
+
+/* ==========================================================================
+   Admin Console v1 Styles
+   ========================================================================== */
+.admin-login-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  background-color: #121212;
+  color: #fff;
+  font-family: var(--font-family-base, sans-serif);
+}
+
+.admin-back-btn {
+  background: transparent;
+  border: none;
+  color: #a0a0a0;
+  cursor: pointer;
+  margin-bottom: 20px;
+  font-size: 1rem;
+}
+.admin-back-btn:hover {
+  color: #fff;
+}
+
+.admin-login-card {
+  background: #1e1e1e;
+  padding: 40px;
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+  width: 100%;
+  max-width: 400px;
+  text-align: center;
+}
+
+.admin-login-card h2 {
+  margin-top: 0;
+  margin-bottom: 24px;
+}
+
+.admin-login-card input[type="password"] {
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 16px;
+  border: 1px solid #333;
+  border-radius: 4px;
+  background: #2a2a2a;
+  color: #fff;
+}
+
+.admin-login-card button {
+  width: 100%;
+  padding: 12px;
+  background: #4caf50;
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-weight: bold;
+}
+.admin-login-card button:hover:not(:disabled) {
+  background: #43a047;
+}
+
+.admin-error {
+  color: #f44336;
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+}
+
+.admin-console-layout {
+  min-height: 100vh;
+  background-color: #121212;
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+}
+
+.admin-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px;
+  background: #1e1e1e;
+  border-bottom: 1px solid #333;
+}
+
+.admin-header-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.admin-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.admin-tabs {
+  display: flex;
+  gap: 16px;
+}
+.admin-tab {
+  background: transparent;
+  border: none;
+  color: #a0a0a0;
+  font-size: 1rem;
+  cursor: pointer;
+  padding: 8px 16px;
+}
+.admin-tab.active {
+  color: #fff;
+  border-bottom: 2px solid #4caf50;
+}
+
+.admin-signout-btn {
+  background: #f44336;
+  color: #fff;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.admin-signout-btn:hover {
+  background: #d32f2f;
+}
+
+.admin-main {
+  flex: 1;
+  padding: 24px;
+  max-width: 1000px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.admin-settings-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.admin-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.admin-save-btn {
+  background: #2196f3;
+  color: #fff;
+  border: none;
+  padding: 10px 24px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-weight: bold;
+}
+.admin-save-btn:hover:not(:disabled) {
+  background: #1e88e5;
+}
+.admin-save-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.admin-success-msg {
+  color: #4caf50;
+  font-weight: bold;
+}
+.admin-error-msg {
+  color: #f44336;
+  font-weight: bold;
+}
+
+.admin-settings-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.admin-settings-group {
+  background: #1e1e1e;
+  border: 1px solid #333;
+  border-radius: 8px;
+  padding: 24px;
+}
+.admin-kill-switches {
+  border-color: #f44336;
+}
+.admin-kill-switches h3 {
+  color: #f44336;
+}
+
+.admin-settings-group h3 {
+  margin-top: 0;
+  margin-bottom: 16px;
+  font-size: 1.1rem;
+}
+
+.admin-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-setting-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-bottom: 16px;
+  border-bottom: 1px solid #333;
+}
+.admin-setting-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.admin-setting-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.admin-setting-key {
+  font-weight: bold;
+  font-family: monospace;
+}
+.admin-setting-desc {
+  font-size: 0.85rem;
+  color: #a0a0a0;
+}
+
+.admin-setting-control input[type="number"],
+.admin-setting-control input[type="text"] {
+  background: #2a2a2a;
+  border: 1px solid #444;
+  color: #fff;
+  padding: 8px;
+  border-radius: 4px;
+  width: 120px;
+}
+
+/* Toggle Switch Styles */
+.admin-toggle {
+  position: relative;
+  display: inline-block;
+  width: 40px;
+  height: 20px;
+}
+.admin-toggle input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.admin-slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #555;
+  transition: .4s;
+  border-radius: 20px;
+}
+.admin-slider:before {
+  position: absolute;
+  content: "";
+  height: 14px;
+  width: 14px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: .4s;
+  border-radius: 50%;
+}
+.admin-toggle input:checked + .admin-slider {
+  background-color: #f44336; /* Use red for killswitches usually, or green, fallback below */
+}
+.admin-toggle input:checked + .admin-slider:before {
+  transform: translateX(20px);
+}
+.admin-settings-group:not(.admin-kill-switches) .admin-toggle input:checked + .admin-slider {
+  background-color: #4caf50;
+}
