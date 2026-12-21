@@ -184,6 +184,8 @@ test.describe("Admin Console", () => {
 
     await expect(page.locator("h2").filter({ hasText: "Admin Console" })).toBeVisible();
 
+    await page.click("button:has-text('Live Controls')");
+
     // The mock setup returns ENABLE_MOCK_PAYMENTS as false
     const toggle = page.locator(".admin-kill-switches .admin-toggle input");
     await expect(toggle).not.toBeChecked();
