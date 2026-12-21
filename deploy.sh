@@ -99,7 +99,7 @@ SECRETS_SPEC="DATABASE_URL=DATABASE_URL:latest,WOMPI_PUBLIC_KEY=WOMPI_PUBLIC_KEY
 GSM_MOUNTED_KEYS=" "
 
 if [ "${TARGET}" != "--only-web" ] && [ "${TARGET}" != "--only-web-deploy" ]; then
-    for opt_secret in HITL_REVIEW_WEBHOOK_URL ADMIN_API_KEY STREAM_SECRET_KEY SMTP_PASSWORD SLACK_SIGNING_SECRET GOOGLE_PLACES_API_KEY; do
+    for opt_secret in HITL_REVIEW_WEBHOOK_URL ADMIN_API_KEY ADMIN_SESSION_SECRET ADMIN_ALLOWED_EMAILS STREAM_SECRET_KEY SMTP_PASSWORD SLACK_SIGNING_SECRET GOOGLE_PLACES_API_KEY; do
         opt_ver="$($GCLOUD secrets versions list "${opt_secret}" --project="${PROJECT_ID}" --filter="state=ENABLED" --format="value(name)" --limit=1 2>/dev/null || true)"
         if [ -n "${opt_ver}" ]; then
             echo "--> Mounting Secret Manager key: ${opt_secret}:latest"
@@ -123,7 +123,7 @@ if [ -f "${ENV_OVERRIDE_FILE}" ]; then
         clean_key=$(echo "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
         clean_val=$(echo "$val" | sed -e 's/[[:space:]]*#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//")
         case "$clean_key" in
-            SMTP_HOST|SMTP_PORT|SMTP_USER|SMTP_PASSWORD|SMTP_FROM|SMTP_USE_TLS|SMTP_USE_SSL|FRONTEND_URL|DEV_DELIVERY_EMAIL|ADMIN_API_KEY|STREAM_SECRET_KEY|SLACK_SIGNING_SECRET)
+            SMTP_HOST|SMTP_PORT|SMTP_USER|SMTP_PASSWORD|SMTP_FROM|SMTP_USE_TLS|SMTP_USE_SSL|FRONTEND_URL|DEV_DELIVERY_EMAIL|ADMIN_API_KEY|ADMIN_SESSION_SECRET|ADMIN_ALLOWED_EMAILS|STREAM_SECRET_KEY|SLACK_SIGNING_SECRET)
                 # Skip any key already mounted securely from Secret Manager
                 case "${GSM_MOUNTED_KEYS}" in
                     *" ${clean_key} "*)
@@ -131,6 +131,10 @@ if [ -f "${ENV_OVERRIDE_FILE}" ]; then
                         ;;
                 esac
                 if [ -n "$clean_val" ]; then
+                    # Replace commas with semicolons in ADMIN_ALLOWED_EMAILS so gcloud --set-env-vars parsing stays intact
+                    if [ "$clean_key" = "ADMIN_ALLOWED_EMAILS" ]; then
+                        clean_val=$(echo "$clean_val" | tr ',' ';')
+                    fi
                     EXTRA_ENV_VARS="${EXTRA_ENV_VARS},${clean_key}=${clean_val}"
                 fi
                 ;;

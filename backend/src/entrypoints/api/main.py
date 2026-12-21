@@ -1175,7 +1175,7 @@ def create_prospecting_order(payload: CreateOrderRequest, request: Request, back
         )
 
         # Persist explicit digital-presence filter (if provided) inside order metrics without schema migration
-        req_wf = str(payload.request.website_filter or "").strip().lower()
+        req_wf = (payload.request.website_filter or "").strip().lower()
         if req_wf in ("no_website_only", "require_website") and hasattr(sql_adapter, "update_telemetry"):
             try:
                 sql_adapter.update_telemetry(order["order_id"], {"website_filter": req_wf})
@@ -2343,25 +2343,83 @@ async def handle_slack_command(request: Request, background_tasks: BackgroundTas
 
 
 # ==============================================================================
-# OPERATOR ADMIN API: HOT-RELOADABLE SETTINGS & HITL REVIEW QUEUE
+# OPERATOR ADMIN API: 2FA AUTH, RUNTIME SETTINGS, ORDERS, HITL & ENRICHMENT QA
 # ==============================================================================
 
-def _verify_admin_api_key(request: Request) -> None:
-    """Enforces ADMIN_API_KEY protection on operator configuration and HITL endpoints."""
-    admin_key = os.environ.get("ADMIN_API_KEY", "").strip()
-    env = (os.environ.get("ENVIRONMENT") or "local").strip().lower()
-    provided_key = (
-        request.headers.get("X-Admin-Api-Key")
-        or request.headers.get("x-admin-api-key")
-        or request.query_params.get("admin_key")
-        or ""
-    ).strip()
+def _verify_admin_api_key(request: Request) -> str:
+    """
+    Enforces hardened Admin auth (HttpOnly signed session cookie OR X-Admin-Api-Key header).
+    Query-string `?admin_key=` is intentionally disallowed to prevent log/history leaks.
+    Returns the verified operator identity (email or 'api-key').
+    """
+    from src.application.services.admin_auth_service import verify_admin_request
+    return verify_admin_request(request)
 
-    if admin_key:
-        if not provided_key or not hmac.compare_digest(provided_key, admin_key):
-            raise HTTPException(status_code=401, detail="Invalid or missing X-Admin-Api-Key")
-    elif env not in ("local", "dev", "test"):
-        raise HTTPException(status_code=403, detail="ADMIN_API_KEY is not configured on the server.")
+
+@app.get("/api/v1/admin/auth/session")
+def get_admin_auth_session(request: Request):
+    """Verifies whether the caller holds an active signed Admin 2FA session cookie or API key."""
+    from src.application.services.admin_auth_service import (
+        ADMIN_SESSION_COOKIE_NAME,
+        verify_admin_session_token,
+    )
+    operator_email = _verify_admin_api_key(request)
+    cookie_token = (request.cookies.get(ADMIN_SESSION_COOKIE_NAME) or "").strip()
+    expires_at = None
+    if cookie_token:
+        payload = verify_admin_session_token(cookie_token)
+        if payload and payload.get("exp"):
+            expires_at = datetime.fromtimestamp(int(payload["exp"]), tz=timezone.utc).isoformat()
+    return {
+        "status": "success",
+        "authenticated": True,
+        "operator_email": operator_email,
+        "expires_at": expires_at,
+    }
+
+
+@app.post("/api/v1/admin/auth/request-otp")
+def request_admin_auth_otp(request: Request, payload: Dict[str, Any]):
+    """Step 1 of Option A 2FA: validates allowlisted email + passphrase and emails a 6-digit OTP."""
+    from src.application.services.admin_auth_service import AdminAuthService, get_client_ip
+    svc = AdminAuthService(sql_adapter=sql_adapter)
+    return svc.request_otp(
+        email=str(payload.get("email") or ""),
+        passphrase=str(payload.get("passphrase") or ""),
+        client_ip=get_client_ip(request),
+    )
+
+
+@app.post("/api/v1/admin/auth/verify-otp")
+def verify_admin_auth_otp(request: Request, response: Response, payload: Dict[str, Any]):
+    """Step 2 of Option A 2FA: verifies 6-digit OTP and issues HttpOnly; SameSite=Strict cookie."""
+    from src.application.services.admin_auth_service import (
+        AdminAuthService,
+        get_client_ip,
+        set_admin_session_cookie,
+    )
+    svc = AdminAuthService(sql_adapter=sql_adapter)
+    token, operator_email, expires_at = svc.verify_otp(
+        challenge_id=str(payload.get("challenge_id") or ""),
+        email=str(payload.get("email") or ""),
+        code=str(payload.get("code") or ""),
+        client_ip=get_client_ip(request),
+    )
+    set_admin_session_cookie(response, request, token)
+    return {
+        "status": "success",
+        "authenticated": True,
+        "operator_email": operator_email,
+        "expires_at": expires_at,
+    }
+
+
+@app.post("/api/v1/admin/auth/logout")
+def logout_admin_auth(request: Request, response: Response):
+    """Clears the HttpOnly Admin session cookie."""
+    from src.application.services.admin_auth_service import clear_admin_session_cookie
+    clear_admin_session_cookie(response, request)
+    return {"status": "success", "authenticated": False}
 
 
 @app.get("/api/v1/admin/settings")
@@ -2380,13 +2438,17 @@ def get_admin_runtime_settings(request: Request):
 @app.patch("/api/v1/admin/settings")
 def update_admin_runtime_settings(request: Request, payload: Dict[str, Any]):
     """Updates one or more runtime settings in PostgreSQL (instant hot-reload, zero redeploy)."""
-    _verify_admin_api_key(request)
+    operator_id = _verify_admin_api_key(request)
     from src.application.services.runtime_settings_service import RuntimeSettingsService
     svc = RuntimeSettingsService.get_instance(sql_adapter=sql_adapter)
     svc.bind_adapter(sql_adapter)
 
     updates = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
-    updated_by = str(payload.get("updated_by") or "admin").strip()
+    updated_by = (
+        operator_id
+        if "@" in operator_id
+        else str(payload.get("updated_by") or operator_id or "admin").strip()
+    )
     updated_entries: Dict[str, Any] = {}
     for k, v in updates.items():
         if k in ("updated_by", "settings"):
@@ -2404,22 +2466,43 @@ def update_admin_runtime_settings(request: Request, payload: Dict[str, Any]):
 
 
 @app.get("/api/v1/admin/orders")
-def get_admin_orders(request: Request, status: Optional[str] = Query(None), country: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=200)):
-    """Lists prospecting orders with aggregated unit economics for the admin console."""
+def get_admin_orders(
+    request: Request,
+    status: Optional[str] = Query(None),
+    country: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """Lists prospecting orders with server-side pagination, unit economics, and analytics."""
     _verify_admin_api_key(request)
-    result = sql_adapter.list_admin_orders(status=status, country=country, limit=limit)
-    return result
+    return sql_adapter.list_admin_orders(
+        status=status,
+        country=country,
+        search=search,
+        limit=limit,
+        page=page,
+        page_size=page_size,
+    )
+
 
 @app.get("/api/v1/admin/hitl")
-def list_admin_hitl_reviews(request: Request, status: Optional[str] = Query(None), limit: int = Query(50, ge=1, le=200)):
-    """Lists exception-only Human-In-The-Loop review items (open, resolved, or dismissed)."""
+def list_admin_hitl_reviews(
+    request: Request,
+    status: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=200),
+):
+    """Lists exception-only Human-In-The-Loop review items with pagination and trigger analytics."""
     _verify_admin_api_key(request)
-    items = sql_adapter.list_hitl_review_items(status=status, limit=limit)
-    return {
-        "status": "success",
-        "count": len(items),
-        "items": items,
-    }
+    effective_size = page_size if page_size is not None else limit
+    return sql_adapter.list_hitl_review_items_paginated(
+        status=status,
+        page=page,
+        page_size=effective_size,
+    )
 
 
 @app.post("/api/v1/admin/hitl/{review_id}/resolve")
@@ -2430,16 +2513,21 @@ def resolve_admin_hitl_review(review_id: str, request: Request, payload: Dict[st
       - action='override_company_ciiu': updates CompanyModel verified CIIU & business_summary
       - action='dismiss': marks TAM exhaustion / false alarm closed
     """
-    _verify_admin_api_key(request)
+    operator_id = _verify_admin_api_key(request)
     action = str(payload.get("action") or "dismiss").strip().lower()
     if action not in ("approve_exclusions", "override_company_ciiu", "dismiss"):
         raise HTTPException(status_code=400, detail=f"Unsupported HITL resolution action: {action}")
 
+    resolved_by = (
+        operator_id
+        if "@" in operator_id
+        else str(payload.get("resolved_by") or operator_id or "admin").strip()
+    )
     resolved = sql_adapter.resolve_hitl_review_item(
         review_id=review_id,
         action=action,
         notes=str(payload.get("notes") or ""),
-        resolved_by=str(payload.get("resolved_by") or "admin"),
+        resolved_by=resolved_by,
         approved_exclusions=payload.get("approved_exclusions"),
         approved_stop_words=payload.get("approved_stop_words"),
         company_override=payload.get("company_override"),
@@ -2450,6 +2538,55 @@ def resolve_admin_hitl_review(review_id: str, request: Request, payload: Dict[st
     return {
         "status": "success",
         "item": resolved,
+    }
+
+
+@app.get("/api/v1/admin/enrichment")
+def list_admin_lakehouse_enrichment(
+    request: Request,
+    country: Optional[str] = Query(None),
+    enrichment_status: Optional[str] = Query(None),
+    enrichment_source: Optional[str] = Query(None),
+    has_website: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
+    """Returns SQL-aggregated Lakehouse enrichment health metrics and paginated QA records."""
+    _verify_admin_api_key(request)
+    return sql_adapter.list_admin_enrichment(
+        country=country,
+        enrichment_status=enrichment_status,
+        enrichment_source=enrichment_source,
+        has_website=has_website,
+        search=search,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@app.post("/api/v1/admin/enrichment/{company_id}/action")
+def apply_admin_enrichment_action(company_id: str, request: Request, payload: Dict[str, Any]):
+    """Applies operator QA corrections (reject_domain, reset_pending, boost_p0, suppress_channel)."""
+    operator_id = _verify_admin_api_key(request)
+    action = str(payload.get("action") or "").strip().lower()
+    channel_id = payload.get("channel_id")
+    try:
+        result = sql_adapter.apply_admin_company_qa_action(
+            company_id=company_id,
+            action=action,
+            operator_email=operator_id,
+            channel_id=str(channel_id) if channel_id else None,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    if not result:
+        raise HTTPException(status_code=404, detail=f"Company '{company_id}' not found")
+
+    return {
+        "status": "success",
+        "result": result,
     }
 
 

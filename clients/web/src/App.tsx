@@ -140,6 +140,16 @@ export const App: React.FC = () => {
     }
   }, [dispatch, triggerGetPartner]);
 
+  if (currentPath === "/admin") {
+    return (
+      <div className="app-root admin-app-root">
+        <ErrorBoundary fallbackTitle="Error al inicializar la Consola de Administración">
+          <AdminConsolePage onBack={() => navigate("/")} />
+        </ErrorBoundary>
+      </div>
+    );
+  }
+
   return (
     <div className="app-root">
       {partner.isAffiliate && (
@@ -157,9 +167,7 @@ export const App: React.FC = () => {
       <Navbar onNavigate={navigate} currentPath={currentPath} />
 
       <main>
-        {currentPath === "/admin" ? (
-          <AdminConsolePage onBack={() => navigate("/")} />
-        ) : currentPath === "/track" ? (
+        {currentPath === "/track" ? (
           <TrackOrderPage
             onBack={() => navigate("/")}
             initialOrderId={queryOrderId}

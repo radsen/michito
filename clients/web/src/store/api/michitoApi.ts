@@ -303,12 +303,17 @@ export interface AdminRuntimeSetting {
   value: any;
   type: string;
   description: string;
-  group: string;
+  category?: string;
+  group?: string;
+  source?: string;
+  default?: any;
+  min?: number;
+  max?: number;
 }
 
 export interface AdminSettingsResponse {
   status: string;
-  settings: AdminRuntimeSetting[];
+  settings: Record<string, AdminRuntimeSetting> | AdminRuntimeSetting[];
 }
 
 export interface AdminOrderItem {
@@ -333,6 +338,33 @@ export interface AdminOrderItem {
   created_at: string;
   completed_at: string;
   error_message: string;
+  variable_costs?: Record<string, number> | null;
+  prompt?: string;
+}
+
+export interface AdminPaginationMeta {
+  page: number;
+  page_size: number;
+  total_items: number;
+  total_pages: number;
+}
+
+export interface AdminOrdersAnalytics {
+  by_status: Array<{ status: string; count: number; gross_revenue_cop: number }>;
+  by_country: Array<{
+    country: string;
+    orders: number;
+    avg_yield_pct: number;
+    gross_revenue_cop: number;
+    net_margin_cop: number;
+  }>;
+  daily_series: Array<{
+    date: string;
+    orders: number;
+    gross_revenue_cop: number;
+    estimated_cost_cop: number;
+    net_margin_cop: number;
+  }>;
 }
 
 export interface AdminOrdersSummary {
@@ -348,34 +380,136 @@ export interface AdminOrdersSummary {
 
 export interface AdminOrdersResponse {
   status: string;
+  count?: number;
   summary: AdminOrdersSummary;
+  pagination?: AdminPaginationMeta;
+  analytics?: AdminOrdersAnalytics;
   orders: AdminOrderItem[];
 }
 
 export interface AdminHitlItem {
   review_id: string;
   order_id: string;
-  reason: string;
+  country?: string;
+  city?: string;
+  prompt?: string;
+  sector_id?: string;
+  triggers?: string[];
+  reason?: string;
   status: string;
+  requested_limit?: number;
+  delivered_count?: number;
+  evaluated_count?: number;
+  rejected_count?: number;
   created_at: string;
-  payload: any;
+  summary_payload?: any;
+  payload?: any;
+}
+
+export interface AdminHitlAnalytics {
+  total_reviews: number;
+  by_status: Record<string, number>;
+  by_trigger: Array<{ trigger: string; count: number }>;
 }
 
 export interface AdminHitlListResponse {
   status: string;
-  reviews: AdminHitlItem[];
+  count?: number;
+  items?: AdminHitlItem[];
+  reviews?: AdminHitlItem[];
+  pagination?: AdminPaginationMeta;
+  analytics?: AdminHitlAnalytics;
 }
 
 export interface AdminHitlResolvePayload {
   reviewId: string;
   action: string;
+  notes?: string;
+  resolved_by?: string;
   override_data?: any;
+}
+
+export interface AdminAuthSessionResponse {
+  status: string;
+  authenticated: boolean;
+  operator_email: string;
+  expires_at?: string | null;
+}
+
+export interface AdminOtpRequestResponse {
+  status: string;
+  challenge_id: string;
+  masked_email: string;
+  expires_in_seconds: number;
+  delivery_channel: "smtp" | "dev_console";
+}
+
+export interface AdminEnrichmentChannel {
+  channel_id: string;
+  channel_type: string;
+  raw_value: string;
+  verification_state: string;
+  mx_host?: string | null;
+  suppressed_opt_out: boolean;
+  usage?: string | null;
+}
+
+export interface AdminEnrichmentCompany {
+  company_id: string;
+  tax_id: string;
+  country: string;
+  legal_name: string;
+  trade_name: string;
+  municipality: string;
+  primary_ciiu: string;
+  website_url: string;
+  website_status: string;
+  business_summary: string;
+  semantic_confidence?: number | null;
+  enrichment_priority: number;
+  enrichment_status: string;
+  enrichment_source: string;
+  enriched_at?: string | null;
+  email_count: number;
+  phone_count: number;
+  channels: AdminEnrichmentChannel[];
+}
+
+export interface AdminEnrichmentResponse {
+  status: string;
+  count: number;
+  summary: {
+    total_companies: number;
+    enriched_total: number;
+    enriched_pct: number;
+    pending_total: number;
+    no_website_confirmed_total: number;
+    exhausted_90d_total: number;
+    with_website_total: number;
+    p0_queue_pending: number;
+    enriched_last_24h: number;
+    enriched_last_7d: number;
+  };
+  pagination: AdminPaginationMeta;
+  analytics: {
+    by_country: Array<{
+      country: string;
+      total: number;
+      enriched: number;
+      pending: number;
+      no_website_confirmed: number;
+      exhausted_90d: number;
+      with_website: number;
+    }>;
+    by_source: Array<{ source: string; count: number }>;
+  };
+  companies: AdminEnrichmentCompany[];
 }
 
 export const michitoApi = createApi({
   reducerPath: "michitoApi",
-  baseQuery: fetchBaseQuery({ baseUrl: "/api/v1" }),
-  tagTypes: ["Campaigns", "Order", "Partner", "TaxonomySectors", "TaxonomyRoles", "AdminSettings", "AdminOrders", "AdminHitl"],
+  baseQuery: fetchBaseQuery({ baseUrl: "/api/v1", credentials: "include" }),
+  tagTypes: ["Campaigns", "Order", "Partner", "TaxonomySectors", "TaxonomyRoles", "AdminSettings", "AdminOrders", "AdminHitl", "AdminEnrichment"],
   endpoints: (builder) => ({
     getPricingCatalog: builder.query<PricingCatalogResponse, string | void>({
       query: (currency = "COP") => `/pricing/catalog?currency=${currency || "COP"}`,
@@ -515,35 +649,67 @@ export const michitoApi = createApi({
         },
       }),
     }),
-    getAdminSettings: builder.query<AdminSettingsResponse, void>({
-      query: () => ({
-        url: "/admin/settings",
-        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
+    getAdminSession: builder.query<AdminAuthSessionResponse, void>({
+      query: () => "/admin/auth/session",
+    }),
+    requestAdminOtp: builder.mutation<
+      AdminOtpRequestResponse,
+      { email: string; passphrase: string }
+    >({
+      query: (body) => ({
+        url: "/admin/auth/request-otp",
+        method: "POST",
+        body,
       }),
+    }),
+    verifyAdminOtp: builder.mutation<
+      AdminAuthSessionResponse,
+      { challenge_id: string; email: string; code: string }
+    >({
+      query: (body) => ({
+        url: "/admin/auth/verify-otp",
+        method: "POST",
+        body,
+      }),
+    }),
+    logoutAdmin: builder.mutation<{ status: string; authenticated: boolean }, void>({
+      query: () => ({
+        url: "/admin/auth/logout",
+        method: "POST",
+      }),
+    }),
+    getAdminSettings: builder.query<AdminSettingsResponse, void>({
+      query: () => "/admin/settings",
       providesTags: ["AdminSettings"],
     }),
-    updateAdminSettings: builder.mutation<{ status: string; settings: AdminRuntimeSetting[] }, Record<string, any>>({
-      query: (body) => ({
+    updateAdminSettings: builder.mutation<
+      { status: string; settings: Record<string, AdminRuntimeSetting> | AdminRuntimeSetting[] },
+      Record<string, any>
+    >({
+      query: (settings) => ({
         url: "/admin/settings",
         method: "PATCH",
-        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
-        body,
+        body: { settings },
       }),
       invalidatesTags: ["AdminSettings"],
     }),
-    getAdminOrders: builder.query<AdminOrdersResponse, { status?: string; limit?: number } | void>({
+    getAdminOrders: builder.query<
+      AdminOrdersResponse,
+      { status?: string; country?: string; search?: string; page?: number; page_size?: number; limit?: number } | void
+    >({
       query: (params) => ({
         url: "/admin/orders",
         params: params || {},
-        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
       }),
       providesTags: ["AdminOrders"],
     }),
-    getAdminHitl: builder.query<AdminHitlListResponse, { status?: string; limit?: number } | void>({
+    getAdminHitl: builder.query<
+      AdminHitlListResponse,
+      { status?: string; page?: number; page_size?: number; limit?: number } | void
+    >({
       query: (params) => ({
         url: "/admin/hitl",
         params: params || {},
-        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
       }),
       providesTags: ["AdminHitl"],
     }),
@@ -551,10 +717,38 @@ export const michitoApi = createApi({
       query: ({ reviewId, ...body }) => ({
         url: `/admin/hitl/${reviewId}/resolve`,
         method: "POST",
-        headers: { "X-Admin-Api-Key": sessionStorage.getItem("michito_admin_api_key") || "" },
         body,
       }),
       invalidatesTags: ["AdminHitl"],
+    }),
+    getAdminEnrichment: builder.query<
+      AdminEnrichmentResponse,
+      {
+        country?: string;
+        enrichment_status?: string;
+        enrichment_source?: string;
+        has_website?: string;
+        search?: string;
+        page?: number;
+        page_size?: number;
+      } | void
+    >({
+      query: (params) => ({
+        url: "/admin/enrichment",
+        params: params || {},
+      }),
+      providesTags: ["AdminEnrichment"],
+    }),
+    applyAdminEnrichmentAction: builder.mutation<
+      { status: string; result: any },
+      { companyId: string; action: "reject_domain" | "reset_pending" | "boost_p0" | "suppress_channel"; channel_id?: string }
+    >({
+      query: ({ companyId, ...body }) => ({
+        url: `/admin/enrichment/${companyId}/action`,
+        method: "POST",
+        body,
+      }),
+      invalidatesTags: ["AdminEnrichment"],
     }),
   }),
 });
@@ -588,11 +782,17 @@ export const {
   useGetTrmRatesQuery,
   useLazyGetTrmRatesQuery,
   useLazyConvertFxQuery,
+  useLazyGetAdminSessionQuery,
+  useRequestAdminOtpMutation,
+  useVerifyAdminOtpMutation,
+  useLogoutAdminMutation,
   useGetAdminSettingsQuery,
   useLazyGetAdminSettingsQuery,
   useUpdateAdminSettingsMutation,
   useGetAdminOrdersQuery,
   useGetAdminHitlQuery,
   useResolveAdminHitlMutation,
+  useGetAdminEnrichmentQuery,
+  useApplyAdminEnrichmentActionMutation,
 } = michitoApi;
 

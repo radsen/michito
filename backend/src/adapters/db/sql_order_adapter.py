@@ -10,7 +10,7 @@ import uuid
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, List, Optional, Union, Set
-from sqlalchemy import create_engine, select, update, and_, not_, or_, func
+from sqlalchemy import create_engine, select, update, and_, not_, or_, func, case
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.pool import StaticPool
 
@@ -663,7 +663,7 @@ class SqlOrderAdapter:
 
             try:
                 stmt = select(func.count(LeadModel.lead_id)).where(and_(*conditions))
-                return int(session.scalar(stmt) or 0)
+                return (session.scalar(stmt) or 0)
             except Exception as err:
                 logger.warning(f"count_cached_fresh_leads failed: {err}")
                 return 0
@@ -827,7 +827,7 @@ class SqlOrderAdapter:
         clean_email = (client_email or "").strip().lower()
         if not clean_email:
             return 0
-        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, days))
         with self._get_session() as session:
             q = (
                 session.query(OrderModel)
@@ -841,7 +841,7 @@ class SqlOrderAdapter:
                     ),
                 )
             )
-            return int(q.count())
+            return q.count()
 
     def complete_order(
         self,
@@ -2654,14 +2654,81 @@ class SqlOrderAdapter:
         self,
         status: Optional[str] = None,
         limit: int = 50,
+        page: int = 1,
+        page_size: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
+        effective_size = max(1, min(page_size if page_size is not None else limit, 200))
+        effective_page = max(1, page)
+        offset = (effective_page - 1) * effective_size
         with self._get_session() as session:
             stmt = select(HitlReviewItemModel)
             if status:
                 stmt = stmt.where(HitlReviewItemModel.status == status)
-            stmt = stmt.order_by(HitlReviewItemModel.created_at.desc()).limit(limit)
+            stmt = (
+                stmt.order_by(HitlReviewItemModel.created_at.desc())
+                .offset(offset)
+                .limit(effective_size)
+            )
             rows = session.scalars(stmt).all()
             return [r.to_dict() for r in rows]
+
+    def list_hitl_review_items_paginated(
+        self,
+        status: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> Dict[str, Any]:
+        """Returns paginated HITL review items along with queue status & trigger analytics."""
+        effective_size = max(1, min(page_size, 200))
+        effective_page = max(1, page)
+        with self._get_session() as session:
+            all_rows = session.scalars(
+                select(HitlReviewItemModel).order_by(HitlReviewItemModel.created_at.desc())
+            ).all()
+
+            by_status: Dict[str, int] = {"open": 0, "resolved": 0, "dismissed": 0}
+            filtered_rows = []
+            trigger_counts: Dict[str, int] = {}
+
+            for r in all_rows:
+                st = (r.status or "open").lower()
+                by_status[st] = by_status.get(st, 0) + 1
+                if status and st != status.lower():
+                    continue
+                filtered_rows.append(r)
+                triggers = r.triggers if isinstance(r.triggers, list) and r.triggers else ["exception_review"]
+                for t in triggers:
+                    t_key = str(t).strip().lower() or "exception_review"
+                    trigger_counts[t_key] = trigger_counts.get(t_key, 0) + 1
+
+            total_items = len(filtered_rows)
+            total_pages = max(1, (total_items + effective_size - 1) // effective_size)
+            if effective_page > total_pages:
+                effective_page = total_pages
+            start = (effective_page - 1) * effective_size
+            page_rows = filtered_rows[start : start + effective_size]
+
+            by_trigger = [
+                {"trigger": k, "count": v}
+                for k, v in sorted(trigger_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+
+            return {
+                "status": "success",
+                "count": len(page_rows),
+                "items": [r.to_dict() for r in page_rows],
+                "pagination": {
+                    "page": effective_page,
+                    "page_size": effective_size,
+                    "total_items": total_items,
+                    "total_pages": total_pages,
+                },
+                "analytics": {
+                    "total_reviews": len(all_rows),
+                    "by_status": by_status,
+                    "by_trigger": by_trigger,
+                },
+            }
 
     def resolve_hitl_review_item(
         self,
@@ -2900,7 +2967,7 @@ class SqlOrderAdapter:
                 keywords=keywords,
             )
             stmt = select(func.count(CompanyModel.company_id)).where(and_(*conditions))
-            return int(session.scalar(stmt) or 0)
+            return session.scalar(stmt) or 0
 
     def search_lakehouse_companies(
         self,
@@ -3055,7 +3122,7 @@ class SqlOrderAdapter:
         Bumps active Lakehouse companies (matched by real buyer orders) to P0 priority
         so the nightly enricher processes them first.
         """
-        clean_ids = list(dict.fromkeys(str(cid).strip() for cid in (company_ids or []) if cid))
+        clean_ids = list(dict.fromkeys(cid.strip() for cid in (company_ids or []) if cid))
         if not clean_ids:
             return 0
         updated = 0
@@ -3084,7 +3151,7 @@ class SqlOrderAdapter:
         contact channels, respecting the 90-day cooldown window so we never re-probe
         the same company repeatedly.
         """
-        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(cooldown_days)))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, cooldown_days))
         with self._get_session() as session:
             conditions: List[Any] = [
                 or_(CompanyModel.enriched_at.is_(None), CompanyModel.enriched_at < cutoff),
@@ -3157,7 +3224,7 @@ class SqlOrderAdapter:
         by normalized tax_id (NIT/RNC/RUC) to inherit verified email, phone, website, and MX host.
         """
         c_code = (country or "CO").strip().upper()
-        clean_tid = re.sub(r"\D", "", str(tax_id or ""))
+        clean_tid = re.sub(r"\D", "", tax_id or "")
         if not clean_tid:
             return None
         candidate_lead_id = f"{c_code}_{clean_tid}"
@@ -3168,7 +3235,7 @@ class SqlOrderAdapter:
                     select(LeadModel)
                     .where(
                         LeadModel.country == c_code,
-                        or_(LeadModel.tax_id == str(tax_id), LeadModel.tax_id == clean_tid),
+                        or_(LeadModel.tax_id == tax_id, LeadModel.tax_id == clean_tid),
                     )
                     .limit(1)
                 )
@@ -3220,7 +3287,9 @@ class SqlOrderAdapter:
             if business_summary and (not comp.business_summary or len(business_summary) > len(comp.business_summary)):
                 comp.business_summary = business_summary[:1000]
             if primary_ciiu and not comp.primary_ciiu:
-                comp.primary_ciiu = str(primary_ciiu).strip().zfill(4)
+                comp.primary_ciiu = primary_ciiu.strip().zfill(4)
+
+            comp_id = comp.company_id
 
             comp.enrichment_status = enrichment_status
             comp.enrichment_source = enrichment_source
@@ -3282,7 +3351,7 @@ class SqlOrderAdapter:
                         if not ch_obj or ch_obj.suppressed_opt_out:
                             return
 
-                link_id = f"ccl_{comp.company_id}_{ch_obj.channel_id}"[:128]
+                link_id = f"ccl_{comp_id}_{ch_obj.channel_id}"[:128]
                 if link_id in seen_link_ids:
                     return
                 seen_link_ids.add(link_id)
@@ -3292,7 +3361,7 @@ class SqlOrderAdapter:
                             session.add(
                                 CompanyChannelLinkModel(
                                     link_id=link_id,
-                                    company_id=comp.company_id,
+                                    company_id=comp_id,
                                     channel_id=ch_obj.channel_id,
                                     channel_usage=usage,
                                     is_primary_switchboard=(usage == "headquarters_pbx"),
@@ -3378,18 +3447,46 @@ class SqlOrderAdapter:
 
 
 
-    def list_admin_orders(self, status: Optional[str] = None, country: Optional[str] = None, limit: int = 50) -> Dict[str, Any]:
-        limit = max(1, min(limit, 200))
+    def list_admin_orders(
+        self,
+        status: Optional[str] = None,
+        country: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 50,
+        page: int = 1,
+        page_size: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        effective_size = max(1, min(page_size if page_size is not None else limit, 200))
+        effective_page = max(1, page)
+        search_clean = (search or "").strip().lower()
+
+        # Resolve baseline FX rates once for fallback non-COP conversion
+        fallback_fx_to_cop = {"COP": 1.0, "USD": 4150.0, "DOP": 68.6}
+        try:
+            from src.domain.services.trm_service import TrmExchangeRateService
+            trm_svc = TrmExchangeRateService.get_instance()
+            rates = trm_svc.get_rates() if hasattr(trm_svc, "get_rates") else {}
+            rates_to_cop = (rates or {}).get("rates_to_cop") or {}
+            if rates_to_cop.get("USD"):
+                fallback_fx_to_cop["USD"] = float(rates_to_cop["USD"])
+            if rates_to_cop.get("DOP"):
+                fallback_fx_to_cop["DOP"] = float(rates_to_cop["DOP"])
+        except Exception:
+            pass
+
         with self._get_session() as session:
             query = select(OrderModel).order_by(OrderModel.created_at.desc())
             if status:
-                query = query.where(func.upper(OrderModel.status) == status.upper())
+                st_up = status.upper()
+                if st_up in ("PENDING_HITL", "PENDING_HITL_REVIEW"):
+                    query = query.where(func.upper(OrderModel.status).in_(["PENDING_HITL", "PENDING_HITL_REVIEW"]))
+                else:
+                    query = query.where(func.upper(OrderModel.status) == st_up)
             if country:
                 query = query.where(func.upper(OrderModel.country) == country.upper())
-            query = query.limit(limit)
             results = session.execute(query).scalars().all()
 
-            orders = []
+            all_orders: List[Dict[str, Any]] = []
             total_gross_revenue_cop = 0.0
             total_estimated_cost_cop = 0.0
             total_net_margin_cop = 0.0
@@ -3397,38 +3494,59 @@ class SqlOrderAdapter:
             paid_orders = 0
             pending_hitl_orders = 0
             failed_orders = 0
-            yield_pcts = []
+            yield_pcts: List[float] = []
+
+            status_buckets: Dict[str, Dict[str, Any]] = {}
+            country_buckets: Dict[str, Dict[str, Any]] = {}
+            daily_buckets: Dict[str, Dict[str, Any]] = {}
 
             for row in results:
                 order_id = row.order_id
-                r_status = row.status
-                payment_status = row.payment_status
-                client_name = row.client_name
-                client_email = row.client_email
-                r_country = row.country
-                city = row.city
+                r_status = row.status or ""
+                payment_status = row.payment_status or ""
+                client_name = row.client_name or ""
+                client_email = row.client_email or ""
+                r_country = (row.country or "CO").upper()
+                city = row.city or ""
+
+                if search_clean:
+                    haystack = f"{order_id} {client_name} {client_email} {city} {r_country}".lower()
+                    if search_clean not in haystack:
+                        continue
+
                 campaign_id = row.campaign_id
                 tier = row.tier
-                currency = row.payment_currency
+                currency = (row.payment_currency or "COP").upper()
                 directionality = row.directionality
 
-                requested_leads = row.requested_limit
+                requested_leads = row.requested_limit or 0
                 verified_yield = row.verified_yield
                 if verified_yield in (0, None):
                     verified_yield = row.delivery_total_qualified or 0
-                
+
                 if requested_leads and requested_leads > 0:
                     yield_pct = round((verified_yield / requested_leads) * 100, 1)
                 else:
                     yield_pct = 0.0
-                
-                payment_amount_in_cents = row.payment_amount_in_cents or 0
-                gross_revenue_cop = payment_amount_in_cents
-                if currency == 'COP':
-                    gross_revenue_cop = payment_amount_in_cents / 100.0
 
                 metrics = row.metrics or {}
-                estimated_api_cost_cop = metrics.get('api_cost', 0.0) or 0.0
+                ft = metrics.get("financial_telemetry") if isinstance(metrics.get("financial_telemetry"), dict) else {}
+
+                payment_amount_in_cents = row.payment_amount_in_cents or 0
+                if ft.get("gross_revenue_cop") is not None:
+                    gross_revenue_cop = round(float(ft["gross_revenue_cop"]), 2)
+                elif currency == "COP":
+                    gross_revenue_cop = round(payment_amount_in_cents / 100.0, 2)
+                elif currency in ("USD", "DOP"):
+                    local_amount = payment_amount_in_cents / 100.0
+                    gross_revenue_cop = round(local_amount * fallback_fx_to_cop.get(currency, 1.0), 2)
+                else:
+                    gross_revenue_cop = round(payment_amount_in_cents / 100.0, 2)
+
+                if ft.get("total_variable_cost_cop") is not None:
+                    estimated_api_cost_cop = round(float(ft["total_variable_cost_cop"]), 2)
+                else:
+                    estimated_api_cost_cop = round(float(metrics.get("api_cost", 0.0) or 0.0), 2)
 
                 net_margin_cop = round(gross_revenue_cop - estimated_api_cost_cop, 2)
                 if gross_revenue_cop > 0:
@@ -3439,8 +3557,10 @@ class SqlOrderAdapter:
                 created_at = row.created_at.isoformat() if row.created_at else None
                 completed_at = row.completed_at.isoformat() if row.completed_at else None
                 error_message = row.error_message
+                variable_costs = ft.get("variable_costs") if isinstance(ft.get("variable_costs"), dict) else None
+                prompt_preview = row.offer_description or row.rfq_specifications or ""
 
-                orders.append({
+                order_item = {
                     "order_id": order_id,
                     "status": r_status,
                     "payment_status": payment_status,
@@ -3462,21 +3582,65 @@ class SqlOrderAdapter:
                     "created_at": created_at,
                     "completed_at": completed_at,
                     "error_message": error_message,
-                })
+                    "variable_costs": variable_costs,
+                    "prompt": prompt_preview,
+                }
+                all_orders.append(order_item)
 
                 total_orders += 1
-                if payment_status == 'paid':
+                if payment_status.lower() in ("paid", "approved") or r_status.lower() in ("paid", "completed"):
                     paid_orders += 1
-                if r_status == 'pending_hitl':
+                if r_status.lower() in ("pending_hitl", "pending_hitl_review"):
                     pending_hitl_orders += 1
-                if r_status == 'failed':
+                if r_status.lower() == "failed":
                     failed_orders += 1
-                
+
                 total_gross_revenue_cop += gross_revenue_cop
                 total_estimated_cost_cop += estimated_api_cost_cop
                 total_net_margin_cop += net_margin_cop
                 if yield_pct > 0:
                     yield_pcts.append(yield_pct)
+
+                # Analytics buckets (computed over full filtered dataset)
+                st_key = r_status.lower() or "unknown"
+                if st_key == "pending_hitl":
+                    st_key = "pending_hitl_review"
+                sb = status_buckets.setdefault(st_key, {"status": st_key, "count": 0, "gross_revenue_cop": 0.0})
+                sb["count"] += 1
+                sb["gross_revenue_cop"] = round(sb["gross_revenue_cop"] + gross_revenue_cop, 2)
+
+                cb = country_buckets.setdefault(
+                    r_country,
+                    {
+                        "country": r_country,
+                        "orders": 0,
+                        "gross_revenue_cop": 0.0,
+                        "net_margin_cop": 0.0,
+                        "_yields": [],
+                    },
+                )
+                cb["orders"] += 1
+                cb["gross_revenue_cop"] = round(cb["gross_revenue_cop"] + gross_revenue_cop, 2)
+                cb["net_margin_cop"] = round(cb["net_margin_cop"] + net_margin_cop, 2)
+                if yield_pct > 0:
+                    cb["_yields"].append(yield_pct)
+
+                if row.created_at:
+                    day_key = row.created_at.strftime("%Y-%m-%d")
+                    db_b = daily_buckets.setdefault(
+                        day_key,
+                        {
+                            "date": day_key,
+                            "orders": 0,
+                            "gross_revenue_cop": 0.0,
+                            "estimated_cost_cop": 0.0,
+                            "net_margin_cop": 0.0,
+                        },
+                    )
+                    db_b["orders"] += 1
+                    db_b["gross_revenue_cop"] = round(db_b["gross_revenue_cop"] + gross_revenue_cop, 2)
+                    db_b["estimated_cost_cop"] = round(db_b["estimated_cost_cop"] + estimated_api_cost_cop, 2)
+                    db_b["net_margin_cop"] = round(db_b["net_margin_cop"] + net_margin_cop, 2)
 
             avg_yield_pct = sum(yield_pcts) / len(yield_pcts) if yield_pcts else 0.0
 
@@ -3485,11 +3649,388 @@ class SqlOrderAdapter:
                 "paid_orders": paid_orders,
                 "pending_hitl_orders": pending_hitl_orders,
                 "failed_orders": failed_orders,
-                "total_gross_revenue_cop": total_gross_revenue_cop,
-                "total_estimated_cost_cop": total_estimated_cost_cop,
-                "total_net_margin_cop": total_net_margin_cop,
-                "avg_yield_pct": round(avg_yield_pct, 1)
+                "total_gross_revenue_cop": round(total_gross_revenue_cop, 2),
+                "total_estimated_cost_cop": round(total_estimated_cost_cop, 2),
+                "total_net_margin_cop": round(total_net_margin_cop, 2),
+                "avg_yield_pct": round(avg_yield_pct, 1),
             }
 
-            return {"status": "success", "count": len(orders), "summary": summary, "orders": orders}
+            by_status = sorted(status_buckets.values(), key=lambda x: (-x["count"], x["status"]))
+            by_country = []
+            for cb in sorted(country_buckets.values(), key=lambda x: (-x["orders"], x["country"])):
+                ys = cb.pop("_yields")
+                cb["avg_yield_pct"] = round(sum(ys) / len(ys), 1) if ys else 0.0
+                by_country.append(cb)
+            daily_series = [daily_buckets[k] for k in sorted(daily_buckets.keys())][-14:]
+
+            total_items = len(all_orders)
+            total_pages = max(1, (total_items + effective_size - 1) // effective_size)
+            if effective_page > total_pages:
+                effective_page = total_pages
+            start = (effective_page - 1) * effective_size
+            paged_orders = all_orders[start : start + effective_size]
+
+            return {
+                "status": "success",
+                "count": len(paged_orders),
+                "summary": summary,
+                "pagination": {
+                    "page": effective_page,
+                    "page_size": effective_size,
+                    "total_items": total_items,
+                    "total_pages": total_pages,
+                },
+                "analytics": {
+                    "by_status": by_status,
+                    "by_country": by_country,
+                    "daily_series": daily_series,
+                },
+                "orders": paged_orders,
+            }
+
+    # ==========================================================================
+    # ADMIN LAKEHOUSE & LEAD ENRICHMENT AUDITOR (SQL-Aggregated for 242k+ Scale)
+    # ==========================================================================
+
+    def list_admin_enrichment(
+        self,
+        country: Optional[str] = None,
+        enrichment_status: Optional[str] = None,
+        enrichment_source: Optional[str] = None,
+        has_website: Optional[str] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> Dict[str, Any]:
+        """
+        Returns SQL-aggregated Lakehouse enrichment health metrics, country/source breakdowns,
+        and a paginated list of companies with their linked contact channels.
+        Uses SQL GROUP BY + OFFSET/LIMIT so it stays fast on 242k+ Lakehouse tables.
+        """
+        effective_size = max(1, min(page_size, 100))
+        effective_page = max(1, page)
+        now = datetime.now(timezone.utc)
+        cutoff_24h = now - timedelta(hours=24)
+        cutoff_7d = now - timedelta(days=7)
+
+        with self._get_session() as session:
+            # 1. Global / Country-scoped SQL summary & country coverage (single GROUP BY scan)
+            c_col = func.upper(func.coalesce(CompanyModel.country, "CO"))
+            st_col = func.lower(func.coalesce(CompanyModel.enrichment_status, "pending"))
+            has_web_expr = and_(
+                CompanyModel.website_url.is_not(None),
+                CompanyModel.website_url != "",
+            )
+
+            country_agg_stmt = (
+                select(
+                    c_col.label("country"),
+                    func.count(CompanyModel.company_id).label("total"),
+                    func.sum(case((st_col == "enriched", 1), else_=0)).label("enriched"),
+                    func.sum(case((st_col == "pending", 1), else_=0)).label("pending"),
+                    func.sum(case((st_col == "no_website_confirmed", 1), else_=0)).label("no_website_confirmed"),
+                    func.sum(case((st_col == "exhausted_90d", 1), else_=0)).label("exhausted_90d"),
+                    func.sum(case((has_web_expr, 1), else_=0)).label("with_website"),
+                    func.sum(
+                        case((and_(st_col == "pending", CompanyModel.enrichment_priority >= 100), 1), else_=0)
+                    ).label("p0_pending"),
+                    func.sum(
+                        case((CompanyModel.enriched_at >= cutoff_24h, 1), else_=0)
+                    ).label("enriched_24h"),
+                    func.sum(
+                        case((CompanyModel.enriched_at >= cutoff_7d, 1), else_=0)
+                    ).label("enriched_7d"),
+                )
+                .group_by(c_col)
+            )
+            country_rows = session.execute(country_agg_stmt).all()
+
+            total_companies = 0
+            enriched_total = 0
+            pending_total = 0
+            no_web_total = 0
+            exhausted_total = 0
+            with_web_total = 0
+            p0_queue_pending = 0
+            enriched_last_24h = 0
+            enriched_last_7d = 0
+            by_country: List[Dict[str, Any]] = []
+
+            for cr in country_rows:
+                c_total = int(cr.total or 0)
+                c_enr = int(cr.enriched or 0)
+                c_pen = int(cr.pending or 0)
+                c_noweb = int(cr.no_website_confirmed or 0)
+                c_exh = int(cr.exhausted_90d or 0)
+                c_web = int(cr.with_website or 0)
+                c_p0 = int(cr.p0_pending or 0)
+                c_24 = int(cr.enriched_24h or 0)
+                c_7d = int(cr.enriched_7d or 0)
+
+                total_companies += c_total
+                enriched_total += c_enr
+                pending_total += c_pen
+                no_web_total += c_noweb
+                exhausted_total += c_exh
+                with_web_total += c_web
+                p0_queue_pending += c_p0
+                enriched_last_24h += c_24
+                enriched_last_7d += c_7d
+
+                by_country.append(
+                    {
+                        "country": str(cr.country or "CO"),
+                        "total": c_total,
+                        "enriched": c_enr,
+                        "pending": c_pen,
+                        "no_website_confirmed": c_noweb,
+                        "exhausted_90d": c_exh,
+                        "with_website": c_web,
+                    }
+                )
+            by_country.sort(key=lambda x: (-x["total"], x["country"]))
+
+            # 2. Source breakdown (SQL GROUP BY on non-empty enrichment_source)
+            src_stmt = (
+                select(
+                    CompanyModel.enrichment_source.label("source"),
+                    func.count(CompanyModel.company_id).label("cnt"),
+                )
+                .where(
+                    CompanyModel.enrichment_source.is_not(None),
+                    CompanyModel.enrichment_source != "",
+                )
+                .group_by(CompanyModel.enrichment_source)
+            )
+            if country:
+                src_stmt = src_stmt.where(func.upper(CompanyModel.country) == country.upper())
+            by_source = [
+                {"source": str(r.source), "count": int(r.cnt or 0)}
+                for r in session.execute(src_stmt).all()
+            ]
+            by_source.sort(key=lambda x: (-x["count"], x["source"]))
+
+            # 3. Filtered count & paginated companies query
+            conditions: List[Any] = []
+            if country:
+                conditions.append(func.upper(CompanyModel.country) == country.upper())
+            if enrichment_status:
+                conditions.append(st_col == enrichment_status.strip().lower())
+            if enrichment_source:
+                conditions.append(
+                    func.lower(func.coalesce(CompanyModel.enrichment_source, ""))
+                    == enrichment_source.strip().lower()
+                )
+            if has_website == "yes":
+                conditions.append(has_web_expr)
+            elif has_website == "no":
+                conditions.append(
+                    or_(CompanyModel.website_url.is_(None), CompanyModel.website_url == "")
+                )
+            search_clean = (search or "").strip()
+            if search_clean:
+                like_pat = f"%{search_clean}%"
+                conditions.append(
+                    or_(
+                        CompanyModel.legal_name.ilike(like_pat),
+                        CompanyModel.trade_name.ilike(like_pat),
+                        CompanyModel.tax_id.ilike(like_pat),
+                        CompanyModel.municipality.ilike(like_pat),
+                        CompanyModel.website_url.ilike(like_pat),
+                    )
+                )
+
+            count_stmt = select(func.count(CompanyModel.company_id))
+            if conditions:
+                count_stmt = count_stmt.where(and_(*conditions))
+            total_items = (session.scalar(count_stmt) or 0)
+
+            total_pages = max(1, (total_items + effective_size - 1) // effective_size)
+            if effective_page > total_pages:
+                effective_page = total_pages
+            offset = (effective_page - 1) * effective_size
+
+            # Order enriched companies first (most recently enriched on top), then P0 priority
+            list_stmt = select(CompanyModel)
+            if conditions:
+                list_stmt = list_stmt.where(and_(*conditions))
+            list_stmt = (
+                list_stmt.order_by(
+                    case((CompanyModel.enriched_at.is_not(None), 0), else_=1),
+                    CompanyModel.enriched_at.desc(),
+                    CompanyModel.enrichment_priority.desc(),
+                    CompanyModel.updated_at.desc(),
+                )
+                .offset(offset)
+                .limit(effective_size)
+            )
+            page_rows = session.scalars(list_stmt).all()
+
+            # 4. Batch-load contact channels ONLY for the companies on the current page
+            page_company_ids = [r.company_id for r in page_rows]
+            channels_by_company: Dict[str, List[Dict[str, Any]]] = {cid: [] for cid in page_company_ids}
+            if page_company_ids:
+                ch_stmt = (
+                    select(
+                        CompanyChannelLinkModel.company_id,
+                        CompanyChannelLinkModel.channel_usage,
+                        ContactChannelModel.channel_id,
+                        ContactChannelModel.channel_type,
+                        ContactChannelModel.raw_value,
+                        ContactChannelModel.verification_state,
+                        ContactChannelModel.mx_host,
+                        ContactChannelModel.suppressed_opt_out,
+                    )
+                    .join(
+                        ContactChannelModel,
+                        CompanyChannelLinkModel.channel_id == ContactChannelModel.channel_id,
+                    )
+                    .where(CompanyChannelLinkModel.company_id.in_(page_company_ids))
+                )
+                for ch in session.execute(ch_stmt).all():
+                    channels_by_company.setdefault(ch.company_id, []).append(
+                        {
+                            "channel_id": ch.channel_id,
+                            "channel_type": ch.channel_type,
+                            "raw_value": ch.raw_value,
+                            "verification_state": ch.verification_state,
+                            "mx_host": ch.mx_host,
+                            "suppressed_opt_out": bool(ch.suppressed_opt_out),
+                            "usage": ch.channel_usage,
+                        }
+                    )
+
+            companies_payload: List[Dict[str, Any]] = []
+            for comp in page_rows:
+                ch_list = channels_by_company.get(comp.company_id, [])
+                active_emails = sum(
+                    1
+                    for c in ch_list
+                    if c["channel_type"] == "email" and not c["suppressed_opt_out"]
+                )
+                active_phones = sum(
+                    1
+                    for c in ch_list
+                    if c["channel_type"] in ("phone", "whatsapp") and not c["suppressed_opt_out"]
+                )
+                companies_payload.append(
+                    {
+                        "company_id": comp.company_id,
+                        "tax_id": comp.tax_id,
+                        "country": (comp.country or "CO").upper(),
+                        "legal_name": comp.legal_name,
+                        "trade_name": comp.trade_name or "",
+                        "municipality": comp.municipality or "",
+                        "primary_ciiu": comp.primary_ciiu or "",
+                        "website_url": comp.website_url or "",
+                        "website_status": comp.website_status or "UNVERIFIED",
+                        "business_summary": comp.business_summary or "",
+                        "semantic_confidence": comp.semantic_confidence,
+                        "enrichment_priority": int(comp.enrichment_priority or 10),
+                        "enrichment_status": comp.enrichment_status or "pending",
+                        "enrichment_source": comp.enrichment_source or "",
+                        "enriched_at": comp.enriched_at.isoformat() if comp.enriched_at else None,
+                        "email_count": active_emails,
+                        "phone_count": active_phones,
+                        "channels": ch_list,
+                    }
+                )
+
+            enriched_pct = round((enriched_total / total_companies) * 100, 1) if total_companies > 0 else 0.0
+
+            return {
+                "status": "success",
+                "count": len(companies_payload),
+                "summary": {
+                    "total_companies": total_companies,
+                    "enriched_total": enriched_total,
+                    "enriched_pct": enriched_pct,
+                    "pending_total": pending_total,
+                    "no_website_confirmed_total": no_web_total,
+                    "exhausted_90d_total": exhausted_total,
+                    "with_website_total": with_web_total,
+                    "p0_queue_pending": p0_queue_pending,
+                    "enriched_last_24h": enriched_last_24h,
+                    "enriched_last_7d": enriched_last_7d,
+                },
+                "pagination": {
+                    "page": effective_page,
+                    "page_size": effective_size,
+                    "total_items": total_items,
+                    "total_pages": total_pages,
+                },
+                "analytics": {
+                    "by_country": by_country,
+                    "by_source": by_source,
+                },
+                "companies": companies_payload,
+            }
+
+    def apply_admin_company_qa_action(
+        self,
+        company_id: str,
+        action: str,
+        operator_email: str = "admin",
+        channel_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Applies an operator QA correction to a Lakehouse company or linked contact channel:
+          - reject_domain: wipes misattributed website/summary and marks no_website_confirmed
+          - reset_pending: clears website and queues company at P0 priority for re-enrichment
+          - boost_p0: sets enrichment_priority=100 (and re-opens exhausted_90d rows)
+          - suppress_channel: permanently marks a ContactChannelModel opted-out (Habeas Data)
+        """
+        now = datetime.now(timezone.utc)
+        clean_op = (operator_email or "admin").strip()
+        with self._get_session() as session:
+            comp = session.get(CompanyModel, company_id)
+            if not comp:
+                return None
+
+            if action == "reject_domain":
+                comp.website_url = None
+                comp.website_status = "NO_WEBSITE_CONFIRMED"
+                comp.business_summary = None
+                comp.semantic_confidence = None
+                comp.enrichment_status = "no_website_confirmed"
+                comp.enrichment_source = f"admin_rejected:{clean_op}"[:64]
+                comp.enriched_at = now
+                comp.updated_at = now
+            elif action == "reset_pending":
+                comp.website_url = None
+                comp.website_status = "UNVERIFIED"
+                comp.business_summary = None
+                comp.semantic_confidence = None
+                comp.enrichment_status = "pending"
+                comp.enrichment_priority = 100
+                comp.enrichment_source = f"admin_reset:{clean_op}"[:64]
+                comp.enriched_at = None
+                comp.updated_at = now
+            elif action == "boost_p0":
+                comp.enrichment_priority = 100
+                if comp.enrichment_status in (None, "", "exhausted_90d"):
+                    comp.enrichment_status = "pending"
+                    comp.enriched_at = None
+                comp.updated_at = now
+            elif action == "suppress_channel":
+                if not channel_id:
+                    raise ValueError("channel_id is required for suppress_channel action")
+                ch = session.get(ContactChannelModel, channel_id)
+                if not ch:
+                    raise ValueError(f"Contact channel '{channel_id}' not found")
+                ch.suppressed_opt_out = True
+                ch.updated_at = now
+            else:
+                raise ValueError(f"Unsupported QA action: {action}")
+
+            session.commit()
+            return {
+                "company_id": comp.company_id,
+                "action": action,
+                "enrichment_status": comp.enrichment_status,
+                "enrichment_priority": int(comp.enrichment_priority or 10),
+                "website_url": comp.website_url or "",
+                "website_status": comp.website_status or "UNVERIFIED",
+                "operator": clean_op,
+            }
 

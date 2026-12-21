@@ -994,3 +994,34 @@ class HitlReviewItemModel(Base):
             "resolved_at": self.resolved_at.isoformat() if self.resolved_at else None,
         }
 
+
+class AdminOtpChallengeModel(Base):
+    """
+    Short-lived (5 min) HMAC-hashed 6-digit OTP challenges for Operator 2FA login.
+    Stored in PostgreSQL/SQLite so authentication remains stateless across Cloud Run instances.
+    """
+    __tablename__ = "admin_otp_challenges"
+
+    challenge_id: Any = Column(String(64), primary_key=True, index=True)
+    email: Any = Column(String(255), nullable=False, index=True)
+    otp_hash: Any = Column(String(128), nullable=False)
+    client_ip: Any = Column(String(64), nullable=True)
+    attempts: Any = Column(Integer, nullable=False, default=0)
+    consumed: Any = Column(Boolean, nullable=False, default=False)
+    expires_at: Any = Column(DateTime, nullable=False, index=True)
+    created_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class AdminAuthRateLimitModel(Base):
+    """
+    Per-IP and per-email brute-force rate limit & lockout tracker for Admin Console login.
+    """
+    __tablename__ = "admin_auth_rate_limits"
+
+    bucket_key: Any = Column(String(255), primary_key=True, index=True)
+    failed_count: Any = Column(Integer, nullable=False, default=0)
+    window_started_at: Any = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    locked_until: Any = Column(DateTime, nullable=True, index=True)
+    updated_at: Any = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
