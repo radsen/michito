@@ -1,143 +1,136 @@
-# Cloud Run Jobs: Decoupled Batch Prospecting & Harvesting Architecture
-*Document Version: 1.0 • Decoupled Worker Execution • November 2026*
+# Cloud Run Jobs: Decoupled Batch Worker & Autonomous Lakehouse Fleet
+*Document Version: 2.0 • Decoupled Workers & Scheduled Lakehouse Jobs • December 2026*
 
-This runbook documents the architecture, lifecycle, dispatch mechanics, and operational procedures for **Michito's Decoupled Cloud Run Job (`michito-batch-worker`)**.
-
----
-
-## 1. Overview & Architectural Motivation
-
-In previous iterations, background harvesting was executed inside the interactive Cloud Run API instance or via an always-on Pub/Sub subscriber worker. 
-
-### Why Decoupled Cloud Run Jobs?
-1. **Cost Minimization ($0 Idle Cost)**: Unlike continuous services, Cloud Run Jobs only incur compute costs during execution. When no orders are being processed, cost is exactly $0.
-2. **Extended Execution Window (Up to 24 Hours)**: Interactive Cloud Run API requests have a maximum 60-minute timeout. Cloud Run Jobs can execute for up to 24 hours per task, accommodating large enterprise batches (1,000+ accounts across multiple territories).
-3. **Resilience & Task Isolation**: Failures or memory pressure during heavy headless scraping or live MX verification cannot crash the public API or interrupt customer checkout.
-4. **Immediate Client Response (2-Second Radar Scan)**: The API executes an instant 2-second pre-scan to present verified sample accounts, handles payment authorization, and delegates deep batch harvesting to the Cloud Run Job.
+This runbook documents the architecture, schedule topology, secret bindings, and CLI operations for **Michito's 4 Cloud Run Jobs**, all sharing the single multi-stage backend Docker container image (`us-central1-docker.pkg.dev/michito-<env>/michito-repo/backend:<env>`).
 
 ---
 
-## 2. Execution Flow Diagram
+## 1. Fleet Overview (4 Isolated Jobs, $0 Idle Cost)
+
+Keeping on-demand order fulfillment and the 3 autonomous Lakehouse schedules as separate Cloud Run Jobs gives us:
+* **$0 Extra Fixed Cost:** Google Cloud Scheduler includes 3 free jobs/month per billing account, and Cloud Run Jobs bill strictly per execution second.
+* **Fault & Timeout Isolation:** A slow government registry download (e.g. 22.1 MB 🇩🇴 DGII ZIP) never blocks nightly enrichment or live customer orders.
+* **Least-Privilege Secret Mounting:** Only jobs that actually call paid/external APIs mount those secrets (e.g. `GOOGLE_PLACES_API_KEY` is mounted only where needed; `michito-open-registry-refresher` never touches AI or payment secrets).
+
+| Cloud Run Job | Trigger / Cloud Scheduler Name | Schedule (`America/Bogota`) | Entrypoint Module | Purpose |
+| :--- | :--- | :---: | :--- | :--- |
+| **`michito-batch-worker`** | On-demand (triggered by `michito-api` on order intake) | Event-driven | `src.entrypoints.workers.job_runner` | Deep multi-country harvesting, AI relevance review, MX verification, XLSX/CSV/PDF deliverable generation, GCS upload & email/WhatsApp delivery. |
+| **`michito-open-registry-refresher`** | `michito-monthly-registry-refresh-<env>` | `0 1 1 * *` (1st of month, 01:00) | `src.entrypoints.workers.open_registry_refresher_job_runner` | Non-destructive bulk refresh of 🇩🇴 `DGII_RNC.zip` (4 MB HTTP `Range` resume), 🇨🇴 `RUES` (`camara_comercio` top-10 cities), and 🇪🇨 `SRI`/`SERCOP`. |
+| **`michito-cache-prewarmer`** | `michito-nightly-prewarm-<env>` | `0 2 * * *` (Daily, 02:00) | `src.entrypoints.workers.prewarm_job_runner` | Pre-warms top commercial hubs across 🇨🇴 / 🇩🇴 / 🇪🇨 into the Cloud SQL Lakehouse for sub-5s daytime order resolution. |
+| **`michito-lakehouse-enricher`** | `michito-nightly-enricher-<env>` | `0 3 * * *` (Daily, 03:00) | `src.entrypoints.workers.enricher_job_runner` | 3-Gate zero-hallucination contact & website enrichment (Stage 1 Cross-Registry Join, Stage 2 Free DNS Probe + AI Binary Verifier, Stage 3 optional P0 Places). |
+
+---
+
+## 2. On-Demand Order Execution Flow (`michito-batch-worker`)
 
 ```text
-[ Buyer Submits Order ]
-         │
+[ Buyer Submits Order (min 25 leads) ]
          │  1. POST /api/v1/orders
          ▼
 [ Michito Cloud Run API ]
-         │
-         │  2. Instant 2-second Radar Scan (3 live masked samples)
-         │  3. Order created in PostgreSQL ('awaiting_payment')
-         ▼
-[ Wompi Payment Gateway ]
-         │
-         │  4. Webhook POST /api/v1/webhooks/wompi
-         ▼
-[ Michito Cloud Run API ]
-         │
-         │  5. Validates SHA-256 HMAC signature
-         │  6. Updates order status to 'paid'
-         │  7. Dispatches Cloud Run Job via GCP API:
-         │     gcloud run jobs execute michito-batch-worker --args="--order-id=<id>"
+         │  2. Creates order in PostgreSQL ('processing')
+         │  3. Publishes job to Pub/Sub / Cloud Run Job
          ▼
 [ Cloud Run Job: michito-batch-worker ]
-         │
-         │  8. Fetches order parameters from PostgreSQL
-         │  9. Executes Adaptive Live Harvesters (SECOP, RUES, DGCP, SERCOP)
-         │ 10. Multi-threaded HTTP web presence audit
-         │ 11. Direct Socket MX mailbox handshake verification
-         │ 12. Generates commercial deliverables (XLSX, PDF Dossier, CRM CSV)
-         │ 13. Uploads deliverables to Cloud Storage (gs://michito-<env>-deliverables/)
-         │ 14. Updates order status to 'completed' in PostgreSQL
-         │ 15. Dispatches omnichannel delivery (Email & WhatsApp)
+         │  4. Multi-country harvest (Lakehouse + live SECOP/RUES/DGCP/SERCOP)
+         │  5. Closed-loop AI Relevance Reviewer (GLOBAL_AI_MODEL_ROUTER)
+         │  6. Website audit + direct socket MX verification + scoring
+         │  7. Compiles XLSX, CSV, PDF Dossier -> GCS (gs://michito-<env>-deliverables/)
+         │  8. Sends 0-attachment quote email ('review_ready') OR holds ('pending_hitl_review')
          ▼
-[ Order Delivered to Buyer ]
+[ Buyer Pays via Payment Gateway Webhook ]
+         │  9. Webhook validates SHA-256 signature -> status = 'paid' / 'completed'
+         │ 10. Unlocks signed download links & emails deliverables
+         ▼
+[ Order Delivered + TRM-Normalized Margin Logged to #michito-orders-feed ]
 ```
 
 ---
 
-## 3. Configuration & Environment Variables
+## 3. Setup & Deployment Scripts
 
-The Cloud Run Job uses the same Docker container image as the backend API (`backend/Dockerfile`), executing with the entrypoint:
+Every scheduled job has an idempotent setup script in `scripts/` that deploys the Cloud Run Job, configures `roles/run.invoker` IAM permissions, and creates/updates the Cloud Scheduler cron trigger:
 
 ```bash
-python3 -m src.entrypoints.workers.job_runner --order-id=<ORDER_ID>
+# 1. Deploy API, Web SPA, and michito-batch-worker (with full 422-test quality gate)
+./deploy.sh staging all   # or: ./deploy.sh prod all
+
+# 2. Deploy / update Monthly Layer 1 Open-Registry Refresher (0 1 1 * *)
+./scripts/setup_registry_refresher_scheduler.sh staging   # or: prod
+
+# 3. Deploy / update Nightly Cache Pre-Warmer (0 2 * * *)
+./scripts/setup_prewarm_scheduler.sh staging              # or: prod
+
+# 4. Deploy / update Nightly 3-Gate Lakehouse Enricher (0 3 * * *)
+./scripts/setup_enricher_scheduler.sh staging             # or: prod
 ```
-
-### Required Job Environment Variables
-
-| Variable | Description | Example (Staging) | Example (Production) |
-| :--- | :--- | :--- | :--- |
-| `DATABASE_URL` | PostgreSQL connection string | `postgresql://michito_user:...@/michito_db?host=/cloudsql/...` | `postgresql://michito_user:...@/michito_db?host=/cloudsql/...` |
-| `GCS_DELIVERABLES_BUCKET`| Deliverables bucket name | `michito-staging-deliverables` | `michito-prod-deliverables` |
-| `MICHITO_ENV` | Environment identifier | `staging` | `prod` |
-| `GOOGLE_CLOUD_PROJECT` | GCP Project ID | `michito-staging` | `michito-prod` |
-| `GCP_REGION` | Compute region | `us-central1` | `us-central1` |
-| `CLOUD_RUN_JOB_NAME` | Job identifier | `michito-batch-worker` | `michito-batch-worker` |
-| `MAX_RETRIES` | Task retry attempts | `2` | `2` |
-| `TASK_TIMEOUT` | Maximum execution duration | `1800s` (30 mins) | `3600s` (1 hour) |
 
 ---
 
-## 4. Operational CLI Commands (Staging & Production)
+## 4. Non-Destructive Layer 1 Upsert Guarantees (`michito-open-registry-refresher`)
 
-### 1. View Job Configuration
+`upsert_registry_companies` enforces strict data-preservation rules whenever monthly government dumps refresh the Lakehouse:
+* **Never overwrites `no_website_confirmed`:** Companies already verified as active with no website never have stale registry URLs resurrected.
+* **Preserves 3NF `contact_channels`:** Verified emails, direct phones, WhatsApp links, and `enrichment_priority` remain intact.
+* **Preserves Habeas Data (`suppressed_opt_out`):** Opted-out companies remain permanently suppressed across refreshes.
+* **Resilient Portal Ingestion:**
+  * 🇩🇴 `dgii.gov.do` (`DGII_RNC.zip`, ~22.1 MB) uses 4 MB HTTP `Range` (`206 Partial Content`) chunked resume + ZIP integrity checks to recover from upstream 8 MB TCP stream resets.
+  * 🇨🇴 `datos.gov.co` `RUES` (`c82u-588k`) queries accent-free uppercase `camara_comercio` across the top 10 cities while excluding `PERSONA NATURAL` and `EN LIQUIDACION`.
+  * 🇪🇨 `SRI RUC` supports bulk `.csv`/`.zip`/URL/`gs://` via `EC_SRI_RUC_URL`, gracefully degrading to `SERCOP`/`SuperCias` with timeout protection.
+
+---
+
+## 5. Operational CLI Commands
+
+### Re-run a Single Customer Order
 ```bash
-# Staging
-gcloud run jobs describe michito-batch-worker \
-    --project=michito-staging \
-    --region=us-central1
-
-# Production
-gcloud run jobs describe michito-batch-worker \
-    --project=michito-prod \
-    --region=us-central1
-```
-
-### 2. Manually Trigger a Job for an Order
-```bash
-# Staging manual trigger
+./scripts/rerun_order.sh <ORDER_ID>
+# Or directly:
 gcloud run jobs execute michito-batch-worker \
-    --project=michito-staging \
-    --region=us-central1 \
-    --args="--order-id=ord_test_staging_123"
-
-# Production manual trigger
-gcloud run jobs execute michito-batch-worker \
-    --project=michito-prod \
-    --region=us-central1 \
-    --args="--order-id=ord_prod_live_456"
+  --project=michito-prod \
+  --region=us-central1 \
+  --args="--order-id=<ORDER_ID>"
 ```
 
-### 3. List Recent Job Executions
+### Bounded On-Demand Smoke Test (Open-Registry Refresher)
 ```bash
-gcloud run jobs executions list \
-    --job=michito-batch-worker \
-    --project=michito-staging \
-    --region=us-central1 \
-    --limit=10
+gcloud run jobs execute michito-open-registry-refresher \
+  --project=michito-staging \
+  --region=us-central1 \
+  --args='-m,src.entrypoints.workers.open_registry_refresher_job_runner,--countries,DO:CO:EC,--do-limit,500,--co-limit-per-city,25,--ec-limit-per-city,15' \
+  --wait
 ```
 
-### 4. Stream Logs for an Active Execution
+### Trigger Nightly Enricher Manually
 ```bash
-# Stream latest execution logs
-gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="michito-batch-worker"' \
-    --project=michito-staging \
-    --limit=50 \
-    --format="value(textPayload)"
+gcloud run jobs execute michito-lakehouse-enricher \
+  --project=michito-staging \
+  --region=us-central1 \
+  --wait
+```
+
+### Inspect Recent Logs for Any Job
+```bash
+gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="michito-lakehouse-enricher"' \
+  --project=michito-prod \
+  --limit=50 \
+  --format="value(textPayload)"
+```
+
+### Pause / Resume Idle Staging Schedulers
+```bash
+gcloud scheduler jobs pause michito-nightly-prewarm-staging --project=michito-staging --location=us-central1
+gcloud scheduler jobs pause michito-nightly-enricher-staging --project=michito-staging --location=us-central1
 ```
 
 ---
 
-## 5. Local Development & Emulator Simulation
+## 6. Local Development Execution
 
-When testing locally without Cloud Run:
+Run any job entrypoint directly against local SQLite or PostgreSQL without deploying to GCP:
 
-1. **Direct CLI Invocations**:
-   ```bash
-   export DATABASE_URL="sqlite:///michito_dev.db"
-   python3 -m src.entrypoints.workers.job_runner --order-id=ord_local_test_1
-   ```
-
-2. **Automated Fallback**:
-   The adapter `CloudRunJobAdapter` automatically detects local development when `MICHITO_ENV=local` or when Google Application Default Credentials (`ADC`) are absent, invoking the worker synchronously or via thread fallback for rapid iteration without hitting GCP.
+```bash
+PYTHONPATH=backend venv/bin/python -m src.entrypoints.workers.job_runner --order-id=ord_local_test_1
+PYTHONPATH=backend venv/bin/python -m src.entrypoints.workers.enricher_job_runner --limit=25
+PYTHONPATH=backend venv/bin/python -m src.entrypoints.workers.open_registry_refresher_job_runner --countries DO:CO --do-limit 100 --co-limit-per-city 10
+```

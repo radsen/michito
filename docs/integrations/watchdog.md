@@ -1,24 +1,25 @@
 # Michito Watchdog Alert Dispatcher Runbook
-*Document Version: 2.0 • Operations, HITL Review & Observability Protocol • December 2026*
+*Document Version: 2.1 • Operations, HITL Escalations, Security & FX Profitability • December 2026*
 
-This guide details how the Michito Watchdog system monitors pipeline events, alerts operations teams on critical errors, dispatches exception-only Human-In-The-Loop (HITL) lead quality review cards, and announces business milestones in real time.
+This guide details how the Michito Watchdog system (`WebhookAlertAdapter`) monitors pipeline events, dispatches operational and security alerts, sends exception-only Human-In-The-Loop (HITL) and Phase C2 P1 escalation cards, and posts TRM-normalized commercial profitability milestones in real time.
 
 ---
 
 ## 1. Overview & Channels
 
-The Watchdog system (`WebhookAlertAdapter`) operates across three distinct Slack/Discord channels to separate operational emergencies, actionable HITL quality reviews, and commercial business activity:
+`WebhookAlertAdapter` routes events across three Slack channels so operational emergencies, actionable HITL escalations, and commercial revenue never collide:
 
 ```text
                                      [ Michito Engine ]
                                               │
           ┌───────────────────────────────────┼───────────────────────────────────┐
           ▼                                   ▼                                   ▼
-[ Operational Emergencies ]       [ Exception-Only HITL Reviews ]       [ Commercial Milestones ]
+[ Operational & Security Alerts ]  [ HITL Quality & P1 Escalations ]    [ Commercial & Margin Feed ]
   • Missing Paid Deliverables       • Zero / Low Qualified Yield          • New Order Placed
-  • Dead-Lettered Retries (DLQ)     • High Contamination (>=60% rej.)     • Leads Ready & Quoted
-  • Webhook Signature Tampering     • Borderline Leads (70-84 conf.)      • Wompi Payment Confirmed
-  • Database Pool Exhaustion        • Relevance Reviewer Fallback         • 2x1 Replacement Issued
+  • Webhook Signature Tampering     • High Contamination (>=60% rej.)     • Leads Ready & Quoted
+  • Admin 2FA Brute-Force Lockout   • Borderline Leads / AI Fallback      • Payment Confirmed + Net Margin
+  • Database Pool Exhaustion        • Google Places Free-Tier Cap Hit     • Dual-Currency (Local + COP TRM)
+                                    • All Gemini Models in Cooldown       • 2x1 Replacement Issued
           │                                   │                                   │
           ▼                                   ▼                                   ▼
 [ ALERT_WEBHOOK_URL ]             [ HITL_REVIEW_WEBHOOK_URL ]           [ ORDERS_FEED_WEBHOOK_URL ]
@@ -26,61 +27,61 @@ Channel: #michito-alerts          Channel: #michito-hitl-reviews        Channel:
 Severity: CRITICAL / ERROR        Severity: P1 ACTIONABLE REVIEW        Severity: INFO / SUCCESS
 ```
 
+Every Slack card is prefixed with the active environment (`[STAGING]` or `[PROD]`) so both environments can safely share Slack channels without ambiguity.
+
 ---
 
 ## 2. Event Types & Triggers
 
-### Channel: `#michito-alerts` (Operational Emergencies)
+### Channel: `#michito-alerts` (Operational & Security Emergencies)
 
-| Event Trigger | Severity | Message Format | Operator Action |
+| Event Trigger | Severity | Trigger Condition | Operator Action |
 | :--- | :--- | :--- | :--- |
-| **Missing Deliverable on Download** | `ERROR` | `[ERROR] MISSING DELIVERABLE DOWNLOAD ATTEMPT: Buyer attempted to download {file_type} for paid order {order_id}, but file was not found in bucket.` | Immediate: Check worker logs, inspect Cloud Storage folder, run `./scripts/rerun_order.sh {order_id}` if needed. |
-| **0 Qualified Leads Generated** | `WARNING` | `[WARNING] Order Failed - 0 Qualified Leads: Order {order_id} yielded 0 leads: No se encontraron prospectos que superaran los filtros.` | Investigate if SECOP II or SODA Socrata API was unreachable or if CIIU filter was overly restrictive. |
-| **Invalid Payment Webhook Signature** | `WARNING` | `[WARNING] Invalid Wompi webhook signature received.` | Check if `WOMPI_EVENTS_SECRET` is out of sync or if unauthorized entity is probing the webhook. |
-| **Database Pool Exhaustion** | `CRITICAL` | `[CRITICAL] OperationalError: too many connections.` | Increase PostgreSQL instance sizing or check for leaked SQLAlchemy sessions. |
+| **Admin 2FA Brute-Force Lockout** | `CRITICAL` | 5 failed admin login or OTP attempts within 15 minutes (`AdminAuthRateLimitModel`). | Verify whether an authorized operator mistyped credentials or an external actor is probing `/admin`. Lockout clears automatically after 15 minutes. |
+| **Missing Deliverable on Download** | `ERROR` | Buyer attempted to download a deliverable for a paid order, but the file was missing in GCS. | Inspect worker logs and GCS bucket; run `./scripts/rerun_order.sh <order_id>` if needed. |
+| **Invalid Payment Webhook Signature** | `WARNING` | Incoming webhook failed SHA-256 HMAC verification. | Verify `WOMPI_EVENTS_SECRET` in Secret Manager matches the active merchant dashboard. |
+| **Database Pool Exhaustion** | `CRITICAL` | SQLAlchemy / PostgreSQL connection pool error. | Check Cloud SQL active connections and Cloud Run concurrency caps. |
 
-### Channel: `#michito-orders-feed` (Business Milestones)
+### Channel: `#michito-orders-feed` (Commercial Milestones & FX-Normalized Margins)
 
-| Event Trigger | Format in Slack | Purpose |
+| Event Trigger | Included Telemetry | Purpose |
 | :--- | :--- | :--- |
-| **New Order Placed** | `New Order Placed: Order {order_id} placed by {name} ({email}). Limit: {limit}, Tier: {tier}` | Real-time commercial pipeline visibility. |
-| **Leads Ready & Awaiting Payment** | `Leads Ready & Awaiting Payment: Order {order_id} finished processing in {elapsed}s. {qualified} qualified leads generated. Total Quote: ${quote} COP` | Sales team alert to follow up with buyer if unpaid after 2 hours. |
-| **Wompi Payment Confirmed** | `Wompi Payment Confirmed: Webhook verified! Order {order_id} paid. Deliverables unlocked for {name}.` | Instant payment notification; confirms revenue collection. |
-| **2x1 Lead Replacement Claimed** | `Replacement Lead Issued: Buyer claimed 1 hard bounce on {order_id}. 2 replacement leads generated and added to manifest.` | Customer service assurance. |
+| **New Order Placed** | Order ID, buyer name/email, country (🇨🇴/🇩🇴/🇪🇨), tier, requested lead volume (`>= 25`). | Real-time pipeline visibility. |
+| **Leads Ready & Awaiting Payment** | Processing latency, verified yield, local currency quote + TRM-converted COP equivalent. | Follow-up visibility if unpaid after 24h. |
+| **Payment Confirmed & Profitability Breakdown** | Local gross total + COP equivalent (via `TrmExchangeRateService`), Wompi gateway fee, `gemini_relevance_reviewer_cop`, external API cost, and true net margin in COP (%). | Accurate multi-currency unit economics across 🇨🇴 COP, 🇩🇴 DOP, and 🇪🇨 USD. |
+| **Courtesy Micro-Batch Delivered** | Delivered 1–2 leads at `$0` (capped at 1 per client email per rolling 30 days). | Tracks goodwill deliveries and anti-farming enforcement. |
+| **2x1 Lead Replacement Claimed** | Hard-bounce claim ID + 2 replacement leads issued. | Customer quality guarantee tracking. |
 
-### Channel: `#michito-hitl-reviews` (Exception-Only Human-In-The-Loop Quality Reviews)
+### Channel: `#michito-hitl-reviews` (Exception-Only Quality Reviews & Phase C2 P1 Escalations)
 
-Only one aggregated card is dispatched per order when at least one quality anomaly occurs (clean high-confidence orders stay silent):
+Clean, high-confidence orders remain silent. A card is dispatched only when an exception or hard budget/AI ceiling fires:
 
-| Trigger Code | Condition | Order State | Operator Action |
+| Trigger / Alert | Condition | Order / Job Behavior | Operator Action (via `/admin`) |
 | :--- | :--- | :--- | :--- |
-| `zero_yield` | 0 qualified leads after bounded closed-loop backfill | `pending_hitl_review` (when `hitl_hold_zero_yield_orders=true`) | Inspect `relevance_audit` rejected samples, refine brief/rubric or expand territory, then resolve via `POST /api/v1/admin/hitl/{review_id}/resolve` and re-run if appropriate. |
-| `low_yield` | Delivered fewer than 50% of requested leads | Normal delivery (`review_ready`) | Verify whether niche supply is genuinely scarce or blocked by an overly strict rubric/exclusion rule. |
-| `high_contamination` | >=60% of evaluated candidates rejected (`hitl_high_rejection_rate_pct`) | Normal delivery (`review_ready`) | Review `systemic_negative_terms` auto-learned by the reviewer to confirm registry noise is being pruned cleanly. |
-| `borderline_leads` | Kept leads with confidence in `70-84` range | Normal delivery (`review_ready`) | Spot-check borderline accounts and tune `relevance_min_confidence` via `PATCH /api/v1/admin/settings` if needed. |
-| `reviewer_fallback` | Gemini Flash exhausted retries and fell back to strict deterministic review | Normal or `pending_hitl_review` | Check Gemini API quota/latency in Cloud Logging and verify rejected/accepted sample quality. |
+| `zero_yield` | 0 qualified leads after bounded backfill rounds. | Held in `pending_hitl_review` (`$0` charged) when `hitl_hold_zero_yield_orders=true`. | Open `/admin` → **HITL Review Queue**, inspect rejected samples, resolve or re-run. |
+| `low_yield` | Delivered `< 50%` of requested leads. | Normal delivery (`review_ready`) with downward-adjusted fair quote. | Verify whether local niche supply is genuinely scarce. |
+| `high_contamination` | `>= 60%` of evaluated candidates rejected. | Normal delivery (`review_ready`). | Review AI-proposed negative terms and click **Approve Exclusions** if clean. |
+| `borderline_leads` | Kept leads with confidence in `65–84` range. | Normal delivery (`review_ready`). | Spot-check sample leads; tune `relevance_min_confidence` if needed. |
+| `reviewer_fallback` | All Gemini models failed; heuristic fallback ran. | Held in `pending_hitl_review` (`$0` charged) when `hitl_hold_fallback_orders=true`. | Check Gemini quota/model ladder before releasing order. |
+| **`send_budget_cap_hitl_alert` (P1)** | Production hit `places_daily_call_budget` (30) or `places_monthly_call_budget` (900). | Hard-stopped at `$0.00` paid overage. | Follow direct card link to `{FRONTEND_URL}/admin` → **Live Controls** and flip `places_allow_paid_overage = true` only if paid overage is approved. |
+| **`send_ai_outage_hitl_alert` (P1)** | Every model in `ai_model_ladder` entered 5-minute cooldown (deduplicated every 15 minutes). | Live orders held safely (`$0` charged). | Follow direct card link to `{FRONTEND_URL}/admin` → **Live Controls** to update `ai_model_ladder` JSON or inspect Gemini API status. |
 
 ---
 
 ## 3. Configuration & Secrets
 
-Watchdog webhooks are configured via environment variables or mounted from Google Secret Manager (`deploy.sh` mounts `HITL_REVIEW_WEBHOOK_URL:latest` automatically when an enabled version exists):
+Watchdog webhooks are mounted from Google Secret Manager into `michito-api`, `michito-batch-worker`, and `michito-lakehouse-enricher`:
 
 ```bash
-# Critical operational alerts
 ALERT_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/XXXXX"
-
-# Commercial order feed
 ORDERS_FEED_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/YYYYY"
-
-# Exception-only HITL quality reviews
 HITL_REVIEW_WEBHOOK_URL="https://hooks.slack.com/services/T00/B00/ZZZZZ"
 ```
 
-If `ORDERS_FEED_WEBHOOK_URL` or `HITL_REVIEW_WEBHOOK_URL` is omitted, events automatically fall back to `ALERT_WEBHOOK_URL` so no events are lost.
+If `ORDERS_FEED_WEBHOOK_URL` or `HITL_REVIEW_WEBHOOK_URL` is omitted, events automatically fall back to `ALERT_WEBHOOK_URL` so no critical alert is ever dropped.
 
 ---
 
 ## 4. Fail-Safe Principle
 
-The Watchdog adapter wraps all network operations in broad exception handlers. If Slack or Discord is experiencing downtime, **the core prospecting engine and payment processing will never fail or raise an unhandled exception**. All events are simultaneously written to container `stdout` for permanent capture in Google Cloud Logging.
+All outbound webhook calls are wrapped in non-blocking exception handlers. If Slack experiences downtime, **prospecting, Lakehouse enrichment, and payment webhooks never fail**. Every alert is also emitted to container `stdout` for Google Cloud Logging retention.

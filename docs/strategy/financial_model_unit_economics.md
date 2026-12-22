@@ -1,10 +1,10 @@
-# 📊 Michito (導人) — Financial Model, Unit Economics & Pricing Recalibration Strategy 🇨🇴
+# Michito (導人) — Financial Model, Unit Economics & Pricing Strategy 🇨🇴
 ## Multi-Environment GCP Run-Rate, AI Economics, Founder Runway, and Competitive Scenarios
-*Version 3.0 • Chiketto Technologies S.A.S. • November 2026*
+*Version 3.1 (Production Calibrated) • Chiketto Technologies S.A.S. • December 2026*
 
 ---
 
-## 📑 Table of Contents
+## Table of Contents
 1. [Executive Summary & Commercial Philosophy](#1-executive-summary--commercial-philosophy)
 2. [Multi-Environment Platform Cost Structure (GCP, Gateways, AI & Human Capital)](#2-multi-environment-platform-cost-structure-gcp-gateways-ai--human-capital)
    - [2.1 Multi-Environment Infrastructure Run-Rate (Staging + Production)](#21-multi-environment-infrastructure-run-rate-staging--production)
@@ -37,6 +37,10 @@ Michito delivers **statutory-verified B2B leads on demand** paid via **Bancolomb
 * **Zero Commitments**: Pay strictly for what you need when launching an outbound sequence.
 * **Never Sell Non-Existent Data**: If verified contacts cannot be confirmed via statutory registries or direct socket handshakes, they are excluded from the billable order.
 * **Volume Scalability**: Transparent tiered volume discounts allow competitive cost-per-lead parity with global tools while delivering 100% deliverable data.
+
+> [!IMPORTANT]
+> **December 2026 Live Production Calibration (`michito-prod` / `https://michito.app`):**
+> Following Production launch, Michito runs on **Scenario B pricing** (`$1,500 / $6,200 / $15,000 COP` + 19% IVA in 🇨🇴; `25 / 100 / 250 DOP` + 18% ITBIS in 🇩🇴; `$0.38 / $1.55 / $3.75 USD` in 🇪🇨/Multi) with an enforced **`min_order_leads = 25`** floor and a **1 per 30-day courtesy anti-farming cap**. Actual measured Production GCP fixed opex (with scale-to-zero Cloud Run, `db-f1-micro` Cloud SQL, AWS Mail Manager SMTP, and 3 free Cloud Scheduler jobs for the Refresher, Pre-Warmer, and Enricher) is **`~$12–$22 USD/mo` (`~$50,000–$95,000 COP/mo`)** — far lower than the conservative November estimate below. Measured direct net order margins are **92.1% (25 Tier 1)** to **96.4% (100 Tier 3)** after Wompi fees and Gemini Flash review (`gemini_relevance_reviewer_cop`), meaning **a single 25-lead Tier 2 order (~$148,000 COP net) covers ~2 months of Production infrastructure**. Paid Google Places overage and Phase C2 P0 Places enrichment stay strictly OFF (`$0.00`) unless explicitly enabled by an operator in `/admin`.
 
 ---
 

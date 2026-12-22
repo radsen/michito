@@ -1,4 +1,4 @@
-# Michito (導人) — Active Engineering Roadmap & Sprint Plan
+# Michito (導人) — Active Engineering Roadmap & Next Moves
 
 *Last Updated: December 22, 2026 • Owner: Chiketto Technologies S.A.S.*
 
@@ -6,60 +6,65 @@
 
 ## 1. Live Production Status (`https://michito.app`)
 
-Michito v2.0 is **deployed, verified end-to-end, and serving real traffic in Production (`michito-prod`)**:
+Michito v2.1 is **deployed, verified end-to-end, and running autonomously in Production (`michito-prod`)**:
 
 | Subsystem | Production Status | Key Details |
 | :--- | :--- | :--- |
-| **Web Portal & Brand** | **LIVE** | `https://michito.app` (Cloud Run `michito-web`, SSL active, tuxedo cat logo & favicons, provider-agnostic checkout UI) |
-| **Backend API & Worker** | **LIVE** | `michito-api` + decoupled `michito-batch-worker` via Pub/Sub, `414/414` automated tests passing |
-| **Payments** | **LIVE** | Live Wompi gateway + cryptographic SHA-256 webhook (`POST /api/v1/webhooks/wompi` verified `200 OK`), `min_order_leads = 25`, 30-day courtesy anti-farming cap |
+| **Web Portal & Brand** | **LIVE** | `https://michito.app` (`michito-web-00005-pmt`, SSL active, tuxedo cat logo & favicons, provider-agnostic checkout UI) |
+| **Admin Console v2 (`/admin`)** | **LIVE** | Standalone dark Ops shell with **Option A 2FA** (allowlisted email + passphrase + 6-digit SMTP OTP, `HttpOnly; SameSite=Strict` cookie, brute-force lockout), ES/EN UI, 4 tabs (Orders & Margins, HITL Queue, Lakehouse Enrichment Auditor, 28 Live Controls). See [ADMIN_OPERATOR_RUNBOOK.md](file:///Users/radsen/dev/chiketto/michito/docs/operations/ADMIN_OPERATOR_RUNBOOK.md) |
+| **Backend API & Batch Worker** | **LIVE** | `michito-api-00008-d98` + decoupled `michito-batch-worker` via Pub/Sub; `422` deploy-gate tests (`430` full backend suite) + Playwright Admin E2E passing |
+| **Payments & Pricing Guards** | **LIVE** | Live Wompi gateway + SHA-256 webhook (`POST /api/v1/webhooks/wompi`), `min_order_leads = 25`, rolling 30-day courtesy anti-farming cap, TRM-normalized COP margins |
 | **Transactional Email** | **LIVE** | AWS Mail Manager / SES (`notificaciones@michito.app`, `STARTTLS :587`, `SMTP_PASSWORD` in GCP Secret Manager) |
-| **Multi-Country Engine** | **LIVE** | 🇨🇴 Colombia (`SECOP II` + `Supersociedades` + `RUES`), 🇩🇴 Dominican Republic (`DGCP` + `242,111` `DGII RNC` Lakehouse), 🇪🇨 Ecuador (`SERCOP` + `SuperCias`), plus `no_website_only` mode & balanced `Nacional` city splits |
-| **AI Verification & HITL** | **LIVE** | Gemini Flash (`GLOBAL_AI_MODEL_ROUTER` with automatic 429/timeout failover), closed-loop relevance reviewer, exception-only HITL Slack alerts + currency-converted profitability feed |
-| **Nightly Flywheel** | **LIVE** | 2:00 AM `America/Bogota` registry cache pre-warmer + 3:00 AM 3-Gate verified Lakehouse enricher (`michito-nightly-enricher-prod`, 100% verified precision) |
+| **Multi-Country Engine** | **LIVE** | 🇨🇴 Colombia (`SECOP II` + `Supersociedades` + `RUES`), 🇩🇴 Dominican Republic (`DGCP` + `242,111` `DGII RNC` Lakehouse), 🇪🇨 Ecuador (`SERCOP` + `SuperCias`), `no_website_only` mode, balanced `Nacional` splits |
+| **AI Verification & HITL** | **LIVE** | `GLOBAL_AI_MODEL_ROUTER` with hot-reloadable `ai_model_ladder`, closed-loop relevance reviewer, exception-only HITL Slack alerts, and Phase C2 P1 escalation cards (Places cap & AI outage) linking straight to `/admin` |
+| **Autonomous Lakehouse Jobs** | **LIVE** | Monthly Layer 1 Refresher (`0 1 1 * *`), Nightly Cache Pre-Warmer (`0 2 * * *`), and Nightly 3-Gate Zero-Hallucination Enricher (`0 3 * * *`, Phase C2 selective P0 Places OFF by default = `$0`) in `America/Bogota` |
 
 ---
 
-## 2. Schedule Overview
+## 2. Portfolio Focus Notice (Current Week)
 
-- **Dec 14 – Dec 18, 2026 (Next Week):** Engineering focus shifts to **Hat-Trick** fixes. Michito runs autonomously in Production (monitor Wompi payout dispersion into Chiketto SAS's Bancolombia account, nightly 2:00 AM / 3:00 AM Cloud Run jobs, and sales outreach on the first 100 `no_website_only` leads).
-- **Dec 21 – Dec 25, 2026 (Next Michito Sprint):** Post-launch operations, admin visibility, automated Lakehouse freshness, and international payment readiness.
-
----
-
-## 3. Next Sprint Plan: Dec 21 – Dec 25, 2026
-
-### Priority 1 (Dec 21 – Dec 22): Lean Admin Console v2 (`/admin`) — **COMPLETED & LIVE (Staging + Prod)**
-*Goal: Manage live Production & Staging orders, margins, HITL reviews, enrichment QA, and engine switches from the browser instead of `curl`.*
-- [x] Standalone dark Ops Console `/admin` route in `clients/web/` with **Option A 2FA** (allowlisted email + passphrase + 6-digit SMTP OTP via `notificaciones@michito.app`, signed `HttpOnly; SameSite=Strict` cookie, brute-force lockout, Slack login alerts, real operator email audit trail) and full ES/EN localization + mobile responsiveness.
-- [x] **Orders & Unit Economics Tab**: Server-side pagination, TRM-normalized COP margins, Revenue vs. Cost SVG chart, Status & Country (🇨🇴 / 🇩🇴 / 🇪🇨) visualizations, search/country filters, and expandable order detail rows.
-- [x] **HITL Review Queue Tab**: Paginated exception queue with Queue Health & Top Triggers charts and one-click **Approve Exclusions / Dismiss**.
-- [x] **Lakehouse & Lead Enrichment Auditor Tab**: SQL-aggregated 24h/7d nightly heartbeat, 🇨🇴 / 🇩🇴 / 🇪🇨 coverage & discovery source charts, paginated company/contact QA inspector, and one-click *Reject Bad Domain*, *Reset to Pending*, *Boost to P0*, and *Habeas Data Opt-Out*.
-- [x] **Live Engine Controls Tab**: All 26 hot-reloadable runtime guardrails with ES/EN descriptions, dirty-state save bar, and safe JSON editor.
-
-### Priority 2 (Dec 22 – Dec 23): Automated Layer 1 Open-Registry Refresh Scheduler — **IMPLEMENTED (Ready for GCP Scheduler Deploy)**
-*Goal: Keep bulk government registries fresh automatically without manual ingestion commands.*
-- [x] Scheduled Cloud Run Job (`michito-open-registry-refresher`, monthly `0 1 1 * *` America/Bogota via `scripts/setup_registry_refresher_scheduler.sh`) refreshing:
-  - 🇩🇴 `DGII_RNC.zip` active corporate registry
-  - 🇨🇴 Confecámaras `RUES` (`c82u-588k`) active companies across top 10 cities (paginated)
-  - 🇪🇨 `SRI RUC` CSV/ZIP (`EC_SRI_RUC_URL` / GCS) or live `SERCOP` + `SuperCias` fallback
-- [x] Non-destructive upsert preserving existing 3NF `contact_channels`, `enrichment_priority`, `business_summary`, operator-confirmed `no_website_confirmed` decisions, and `suppressed_opt_out` Habeas Data flags.
-
-### Priority 3 (Dec 22 – Dec 24): Phase C Milestone C2 — Selective Commercial Enrichment & Hard-Cap Human Escalation — **IMPLEMENTED**
-*Goal: Increase enrichment coverage on high-demand P0 companies while guaranteeing strict cost ceilings.*
-- [x] **Prod Quota & AI Outage Escalation**: Deduplicated P1 Slack HITL escalation cards when Production hits daily/monthly free-tier caps on Google Places (`send_budget_cap_hitl_alert`) or when all Gemini models in `ai_model_ladder` enter cooldown (`send_ai_outage_hitl_alert`), linking directly to `https://michito.app/admin` → *Live Controls*.
-- [x] **Selective P0 Commercial Discovery**: Stage 3 Google Places lookup strictly for P0 (`enrichment_priority >= 100`) corporate shells missing Stages 1 & 2, gated by `enricher_enable_p0_places` (OFF by default = \$0) and `enricher_p0_places_daily_cap` (default 15/day) + strict token overlap + `WebsiteAuditor` extraction.
-
-### Priority 4 (Dec 24 – Dec 25): Multi-Gateway International Payments Readiness (Stripe + Wompi)
-*Goal: Support seamless USD / international cards for 🇩🇴, 🇪🇨, and future markets while keeping checkout UI 100% provider-agnostic.*
-- [ ] Implement `StripePaymentGatewayAdapter` behind `PaymentGatewayPort` (alongside `WompiPaymentGatewayAdapter`).
-- [ ] Route `COP` checkouts via Wompi (PSE / Nequi / local cards) and `USD`/`DOP` international checkouts via Stripe based on order currency/country.
+* **Immediate Engineering Priority (Dec 22+):** Engineering focus shifts temporarily to **Hat-Trick** (`chiketto-games-backend` Firebase Free-Tier Spike Audit: 29K Firestore reads at 2 DAU, 3.29 GB Storage, and Hosting download spike).
+* **Michito Operations While Paused:** Michito operates autonomously in Production at `~$12–$22 USD/mo` (`~$50k–$95k COP/mo`) fixed opex. Monitor Slack (`#michito-orders-feed`, `#michito-hitl-reviews`, `#michito-alerts`) and check `/admin` weekly.
 
 ---
 
-## 4. Backlog (January 2027+)
+## 3. Next Moves Queue (When Resuming Michito)
 
-- **WhatsApp Cloud API Intake Bot**: Activate once Chiketto SAS completes Meta Business API verification.
-- **Regional Expansion**: Pluggable statutory adapters for 🇲🇽 Mexico (`DENUE` / `SAT`), 🇵🇪 Peru (`SUNAT`), and 🇨🇱 Chile (`SII`).
-- **Automated Electronic Invoicing**: Hook paid Production orders into DIAN electronic invoicing workflow for Chiketto SAS.
-- **Custom API Subdomain (`api.michito.app`) & `www.michito.app` Redirect**: Optional clean URL mapping on Cloudflare + Cloud Run.
+### Next Move 1 — Commercial Activation & First Recurring Revenue (No Code Required First)
+*Goal: Convert Michito's live Production engine into paying clients and validate real-world unit economics.*
+- [ ] Verify Wompi payout settlement from the initial Production test order into Chiketto S.A.S.'s Bancolombia corporate account.
+- [ ] Run outbound outreach on the first **100 `no_website_only` leads** (Chiketto web-development retainer offer) and track response/conversion rate.
+- [ ] Activate the **Tinkko partner referral link** (`https://michito.app/?partner=tinkko`) across Tinkko community channels and verify attribution in `/admin` → **Orders & Unit Economics**.
+- [ ] Publish a concise 1-page commercial demo / walkthrough showing real sample deliverables (Excel + Executive Dossier PDF + 5-touch cadences) to convert agency and SMB buyers.
+
+### Next Move 2 — Multi-Gateway International Payments (`StripePaymentGatewayAdapter`)
+*Goal: Enable seamless USD and international card checkouts for 🇩🇴 Dominican Republic, 🇪🇨 Ecuador, and cross-border buyers while keeping checkout UI 100% provider-agnostic.*
+- [ ] Implement `StripePaymentGatewayAdapter` behind `PaymentGatewayPort` alongside `WompiPaymentGatewayAdapter` (see [international_payments.md](file:///Users/radsen/dev/chiketto/michito/docs/integrations/international_payments.md)).
+- [ ] Route `COP` orders to Wompi (PSE / Nequi / Bancolombia / local cards) and `USD` / `DOP` international orders to Stripe based on currency/country.
+- [ ] Add cryptographic Stripe webhook verification (`POST /api/v1/webhooks/stripe`) + end-to-end unit & Staging tests.
+
+### Next Move 3 — Admin Console v2.1 Operator UX Polish
+*Goal: Make `/admin` self-explanatory for non-technical operators and expose the AI's learned exclusion memory.*
+- [ ] Add inline `?` contextual help popovers on each Admin tab (Orders, HITL Queue, Enrichment Auditor, Live Controls) summarizing trigger codes, statuses, and QA actions.
+- [ ] Add an **AI Learned Exclusions** (`TaxonomyExclusionRuleModel`) sub-panel inside **Tab 2 (HITL Review Queue)** so operators can inspect, search, and soft-toggle (`active` / `inactive`) learned negative terms without touching SQL.
+
+---
+
+## 4. Backlog (Q1 2027+)
+
+- **WhatsApp Cloud API Intake Bot:** Activate once Chiketto S.A.S. completes Meta Business API verification (see [whatsapp.md](file:///Users/radsen/dev/chiketto/michito/docs/integrations/whatsapp.md)).
+- **Regional Expansion:** Pluggable statutory registry adapters for 🇲🇽 Mexico (`DENUE` / `SAT`), 🇵🇪 Peru (`SUNAT`), and 🇨🇱 Chile (`SII`).
+- **Automated Electronic Invoicing (DIAN):** Hook paid Production orders into Chiketto S.A.S.'s electronic invoicing pipeline.
+- **Custom API Subdomain (`api.michito.app`) & `www.michito.app` Redirect:** Optional clean URL mapping on Cloudflare + Cloud Run.
+
+---
+
+## 5. Shipped Milestones Archive (Completed Through Dec 22, 2026)
+
+| Milestone | Completed | Summary |
+| :--- | :---: | :--- |
+| **Core v2.0 Production Launch (`https://michito.app`)** | Dec 2026 | Cloud Run API + Web SPA, PostgreSQL 16 Lakehouse, 🇨🇴/🇩🇴/🇪🇨 multi-country harvesters, live Wompi checkout + webhook, AWS Mail Manager SMTP, `no_website_only` filter, `min_order_leads = 25`, 30-day courtesy anti-farming cap, tuxedo cat brand identity. |
+| **Phase C Milestone C1 (3-Gate Zero-Hallucination Enricher)** | Dec 2026 | Nightly 3:00 AM `michito-lakehouse-enricher` with deterministic on-page proof (Gate 1), fail-closed Gemini binary verifier (Gate 2), placeholder phone purge & `no_indexed_presence` status hygiene (Gate 3). |
+| **Admin Console v2 + Option A 2FA + Enrichment Auditor** | Dec 22, 2026 | Standalone `/admin` dark shell, allowlisted email + passphrase + 6-digit SMTP OTP + signed `HttpOnly` cookie, server-side pagination, SVG/CSS charts, TRM COP normalization, Lakehouse QA actions, 100% ES/EN localization, standardized `.env.*` layout. |
+| **Automated Layer 1 Open-Registry Refresher** | Dec 22, 2026 | Monthly `0 1 1 * *` `michito-open-registry-refresher` across 🇩🇴 DGII (`Range`-resumed 22.1 MB ZIP), 🇨🇴 RUES (`camara_comercio` top-10 cities), and 🇪🇨 SRI/SERCOP with non-destructive upserts preserving contacts, priorities, `no_website_confirmed`, and Habeas Data opt-outs. |
+| **Phase C Milestone C2 (Selective P0 Places & P1 Escalations)** | Dec 22, 2026 | Deduplicated P1 Slack HITL escalation cards for Google Places caps and AI ladder outages (direct `/admin` deep links) + gated Stage 3 P0 Places enrichment (`enricher_enable_p0_places=false`, `enricher_p0_places_daily_cap=15`). |

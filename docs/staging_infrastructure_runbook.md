@@ -437,14 +437,18 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
 Run the full testing battery before any promotion to staging or production:
 
 ```bash
-# 1. Complete Automated Backend Test Battery (373 tests across unit, integration, and e2e)
+# 1. Deploy-Gate Backend Test Battery (422 tests across unit, integration, and e2e; 430 including top-level admin tests)
 PYTHONPATH=backend ALLOW_STATUTORY_FALLBACK=true TESTING=1 venv/bin/pytest backend/tests/unit backend/tests/integration backend/tests/e2e -q
 
-# 2. Web Frontend Production Build Check
+# 2. Full Backend Suite (430 tests including Admin Console 2FA, Orders, Enrichment APIs)
+PYTHONPATH=backend ALLOW_STATUTORY_FALLBACK=true TESTING=1 venv/bin/pytest backend/tests -q
+
+# 3. Web Frontend Production Build Check & Admin E2E
 cd clients/web && npm run build
+npx playwright test e2e/admin-console.spec.ts
 ```
 
-All 373 backend tests must pass (100% green) before executing `./deploy.sh staging all` or `./deploy.sh prod all`.
+All 422 deploy-gate backend tests must pass (100% green) before `./deploy.sh staging all` or `./deploy.sh prod all` proceeds.
 
 ---
 
@@ -523,55 +527,42 @@ gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name=
 
 ---
 
-## 18. Runtime Tuning & HITL Admin Operations (Zero-Redeploy)
+## 18. Admin Console v2, Runtime Tuning & HITL Operations (Zero-Redeploy)
 
-Relevance review thresholds and HITL hold behavior are backed by the `system_settings` PostgreSQL table (60-second TTL cache) and require `X-Admin-Api-Key: <ADMIN_API_KEY>`:
+All **28 hot-reloadable runtime guardrails** (`system_settings` PostgreSQL table, 60-second TTL cache), HITL queue items, TRM-normalized order margins, and Lakehouse enrichment QA actions are now managed directly through the **Standalone Admin Console v2 (`/admin`)** protected by **Option A 2FA** (allowlisted email + passphrase + 6-digit SMTP OTP via `notificaciones@michito.app` + signed `HttpOnly; SameSite=Strict` cookie).
+
+* Full operator walkthrough, all 28 runtime setting keys, and P1 Slack escalation playbooks: see [ADMIN_OPERATOR_RUNBOOK.md](file:///Users/radsen/dev/chiketto/michito/docs/operations/ADMIN_OPERATOR_RUNBOOK.md).
+* Full 4-job Cloud Run Jobs & Cloud Scheduler reference (`michito-batch-worker`, `michito-open-registry-refresher`, `michito-cache-prewarmer`, `michito-lakehouse-enricher`): see [cloud_run_jobs.md](file:///Users/radsen/dev/chiketto/michito/docs/integrations/cloud_run_jobs.md).
+
+For break-glass CLI operations, authenticated `X-Admin-Api-Key` API endpoints remain available:
 
 ```bash
 # Inspect active runtime settings (DB -> .env -> code default)
 curl -s "${API_URL}/api/v1/admin/settings" \
   -H "X-Admin-Api-Key: ${ADMIN_API_KEY}"
 
-# Tune a threshold live without redeploying (e.g., toggle 0-lead HITL hold or min confidence)
+# Tune a threshold live without redeploying
 curl -s -X PATCH "${API_URL}/api/v1/admin/settings" \
   -H "Content-Type: application/json" \
   -H "X-Admin-Api-Key: ${ADMIN_API_KEY}" \
   -d '{"key": "relevance_min_confidence", "value": "80"}'
-
-# List pending HITL review items
-curl -s "${API_URL}/api/v1/admin/hitl?status=pending" \
-  -H "X-Admin-Api-Key: ${ADMIN_API_KEY}"
-
-# Resolve a HITL review item
-curl -s -X POST "${API_URL}/api/v1/admin/hitl/<review_id>/resolve" \
-  -H "Content-Type: application/json" \
-  -H "X-Admin-Api-Key: ${ADMIN_API_KEY}" \
-  -d '{"resolution": "approved", "resolved_by": "ops@michito.co", "notes": "Verified and re-queued"}'
 ```
-
-Key tunable keys:
-* `relevance_min_confidence` (default `80`): Minimum reviewer confidence to accept a lead.
-* `relevance_max_rounds` (default `3`): Maximum closed-loop harvest + review backfill rounds.
-* `relevance_max_evaluated_multiplier` (default `6`) / `relevance_max_evaluated_absolute_cap` (default `1500`): Hard cost/latency guardrails per order.
-* `hitl_hold_zero_yield_orders` (default `true`): Places 0-lead orders into `pending_hitl_review` instead of sending an immediate failure email.
-* `hitl_high_rejection_rate_pct` (default `60`): Triggers an operator review card when >=60% of evaluated candidates are rejected.
 
 ---
 
-## 19. Production Cutover Playbook (`michito-prod`)
+## 19. Production Environment Reference (`michito-prod` — LIVE at `https://michito.app`)
 
-Execute this checklist once Tinkko signs off on Staging validation.
+Production cutover was completed and verified in December 2026 (`michito-api-00008-d98`, `michito-web-00005-pmt`, AWS Mail Manager `notificaciones@michito.app`, live Wompi webhook, and all 3 autonomous Cloud Scheduler jobs). Use this section as the disaster-recovery and secret-rotation playbook.
 
-### 19.1 Align `.env.prod` Identifiers
-Verify [.env.prod](../.env.prod) matches the resource names expected by `deploy.sh` and `scripts/setup_prewarm_scheduler.sh`:
+### 19.1 Canonical `.env.prod` Identifiers
+All `.env.*` files follow the standardized 10-section layout in `.env.example`. Key non-secret values in `.env.prod`:
 * `ENVIRONMENT=production`
-* `GCP_PROJECT_ID=michito-prod`
-* `GOOGLE_CLOUD_PROJECT=michito-prod`
+* `GCP_PROJECT_ID=michito-prod` / `GOOGLE_CLOUD_PROJECT=michito-prod`
 * `GCS_BUCKET_NAME=michito-prod-deliverables`
-* `PUBSUB_TOPIC_ORDERS=michito-orders-prod`
-* `PUBSUB_SUBSCRIPTION_WORKER=michito-worker-sub-prod`
-* `FRONTEND_URL=https://<your-prod-domain>` (never localhost or staging URL)
-* Fresh, production-only `ADMIN_API_KEY`, `STREAM_SECRET_KEY`, and production SMTP credentials.
+* `PUBSUB_TOPIC_ORDERS=michito-orders-prod` / `PUBSUB_SUBSCRIPTION_WORKER=michito-worker-sub-prod`
+* `FRONTEND_URL=https://michito.app`
+* `ADMIN_ALLOWED_EMAILS=<comma-separated operator emails>` (auto-converted to `;` by `deploy.sh` for Cloud Run)
+* `SMTP_HOST=ffjs4uukjcc8.fips.wmjb.mail-manager-smtp.amazonaws.com` (`SMTP_PORT=587`, `SMTP_FROM="Michito Engine <notificaciones@michito.app>"`)
 
 ### 19.2 Provision Production GCP Project & Core Infrastructure
 ```bash
@@ -656,10 +647,12 @@ printf '%s' "[REDACTED_GEMINI_API_KEY]" | gcloud secrets create GEMINI_API_KEY -
 printf '%s' "[REDACTED_SECOP_APP_TOKEN]" | gcloud secrets create SECOP_APP_TOKEN --data-file=- --project=michito-prod
 printf '%s' "[REDACTED_DGCP_API_KEY]" | gcloud secrets create DGCP_API_KEY --data-file=- --project=michito-prod
 
-# 11-13. Hardened Runtime Auth & SMTP Secrets (auto-mounted by deploy.sh instead of plaintext env vars)
+# 11-15. Hardened Runtime Auth, 2FA Session, SMTP & Optional Places Secrets (auto-mounted by deploy.sh)
 printf '%s' "[REDACTED_ADMIN_API_KEY]" | gcloud secrets create ADMIN_API_KEY --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_ADMIN_SESSION_SECRET]" | gcloud secrets create ADMIN_SESSION_SECRET --data-file=- --project=michito-prod
 printf '%s' "[REDACTED_STREAM_SECRET_KEY]" | gcloud secrets create STREAM_SECRET_KEY --data-file=- --project=michito-prod
 printf '%s' "[REDACTED_SMTP_PASSWORD]" | gcloud secrets create SMTP_PASSWORD --data-file=- --project=michito-prod
+printf '%s' "[REDACTED_GOOGLE_PLACES_API_KEY]" | gcloud secrets create GOOGLE_PLACES_API_KEY --data-file=- --project=michito-prod
 ```
 
 ### 19.4 Production IAM Bindings
@@ -682,17 +675,19 @@ gcloud projects add-iam-policy-binding michito-prod \
   --role="roles/artifactregistry.writer"
 ```
 
-### 19.5 Deploy Production Services & Pre-Warm Lakehouse
+### 19.5 Deploy Production Services & All 3 Autonomous Schedulers
 ```bash
-# 1. Merge verified dev -> main (or deploy from verified release commit)
-# 2. Deploy API, Batch Worker Job, Pub/Sub Push Subscription, and Web SPA
-./deploy.sh prod
+# 1. Deploy API, Batch Worker Job, Pub/Sub Push Subscription, and Web SPA
+./deploy.sh prod all
 
-# 3. Deploy Nightly 2:00 AM Lakehouse Pre-Warmer & Cloud Scheduler (🇨🇴, 🇩🇴, 🇪🇨)
+# 2. Deploy Monthly 1st 01:00 COT Layer 1 Open-Registry Refresher (🇩🇴, 🇨🇴, 🇪🇨)
+./scripts/setup_registry_refresher_scheduler.sh prod
+
+# 3. Deploy Nightly 02:00 COT Lakehouse Cache Pre-Warmer (🇨🇴, 🇩🇴, 🇪🇨)
 ./scripts/setup_prewarm_scheduler.sh prod
 
-# 4. Run initial Lakehouse pre-warming before opening traffic
-gcloud run jobs execute michito-cache-prewarmer --project=michito-prod --region=us-central1
+# 4. Deploy Nightly 03:00 COT 3-Gate Zero-Hallucination Lakehouse Enricher (Phase C2)
+./scripts/setup_enricher_scheduler.sh prod
 ```
 
 ### 19.6 Post-Deploy Production Cutover Verification
