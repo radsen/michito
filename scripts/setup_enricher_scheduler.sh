@@ -69,9 +69,18 @@ echo ""
 echo "--> [1/4] Ensuring Cloud Scheduler API is enabled..."
 $GCLOUD services enable cloudscheduler.googleapis.com --project="${PROJECT_ID}" --quiet
 
-# 4. Deploy or Update Ephemeral Cloud Run Job (DATABASE_URL + GEMINI_API_KEY for Gate 2 binary identity judge only)
+# 4. Deploy or Update Ephemeral Cloud Run Job (mount optional Phase C2 Places & Slack secrets when enabled)
 echo ""
 echo "--> [2/4] Deploying Cloud Run Enricher Job (${JOB_NAME})..."
+ENRICHER_SECRETS="DATABASE_URL=DATABASE_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest"
+for opt_secret in GOOGLE_PLACES_API_KEY HITL_REVIEW_WEBHOOK_URL ALERT_WEBHOOK_URL; do
+    opt_ver="$($GCLOUD secrets versions list "${opt_secret}" --project="${PROJECT_ID}" --filter="state=ENABLED" --format="value(name)" --limit=1 2>/dev/null || true)"
+    if [ -n "${opt_ver}" ]; then
+        echo "    + Mounting Secret Manager key: ${opt_secret}:latest"
+        ENRICHER_SECRETS="${ENRICHER_SECRETS},${opt_secret}=${opt_secret}:latest"
+    fi
+done
+
 $GCLOUD run jobs deploy "${JOB_NAME}" \
     --project="${PROJECT_ID}" \
     --region="${REGION}" \
@@ -85,7 +94,7 @@ $GCLOUD run jobs deploy "${JOB_NAME}" \
     --cpu=2 \
     --memory=1Gi \
     --set-env-vars="ENVIRONMENT=${ENV},GCP_PROJECT_ID=${PROJECT_ID},ENRICHER_COUNTRIES=DO:CO:EC,ENRICHER_LIMIT_PER_COUNTRY=100,ENRICHER_MAX_WORKERS=16" \
-    --set-secrets="DATABASE_URL=DATABASE_URL:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest" \
+    --set-secrets="${ENRICHER_SECRETS}" \
     --quiet
 
 # 5. Resolve Compute Service Account and Grant Invoker IAM Role

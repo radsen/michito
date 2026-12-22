@@ -380,3 +380,132 @@ class GooglePlacesDiscoveryAdapter:
             f"(month usage: {used_this_month + calls_made}/{month_cap}) -> {len(candidates)} commercial candidates."
         )
         return candidates
+
+    def lookup_single_company(
+        self,
+        legal_name: str,
+        trade_name: str = "",
+        city: str = "",
+        country: str = "CO",
+        respect_p0_cap: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Phase C2 Selective P0 Company Lookup:
+        Performs 1 strictly budgeted Google Places Text Search for a single high-demand P0
+        corporate shell that missed free Stages 1 & 2. Enforces:
+          1. Runtime toggle `enricher_enable_p0_places=True` (default False = $0.00).
+          2. Dedicated P0 daily budget (`enricher_p0_places_daily_cap`, default 15/day).
+          3. Global daily & monthly free-tier caps (`places_daily_call_budget`, `places_monthly_call_budget`),
+             firing a deduplicated Production Slack HITL cost-approval card if exhausted.
+          4. Strict normalized name-token overlap + OPERATIONAL status to prevent wrong-company matches.
+        """
+        if not self.api_key:
+            return None
+
+        import re as _re
+        import unicodedata as _ud
+        from src.application.services.runtime_settings_service import RuntimeSettingsService
+
+        rt = RuntimeSettingsService.get_instance(sql_adapter=self.sql_adapter)
+        if respect_p0_cap and not bool(rt.get("enricher_enable_p0_places", False)):
+            return None
+
+        p0_day_cap = int(rt.get("enricher_p0_places_daily_cap", 15))
+        if respect_p0_cap and p0_day_cap <= 0:
+            return None
+
+        p0_counter_key = f"places_p0_calls_{datetime.now(timezone.utc).strftime('%Y_%m_%d')}"
+        p0_used = 0
+        if self.sql_adapter and hasattr(self.sql_adapter, "get_system_setting"):
+            try:
+                raw_p0 = self.sql_adapter.get_system_setting(p0_counter_key)
+                if raw_p0 is not None:
+                    p0_used = int(raw_p0)
+            except Exception:
+                pass
+        else:
+            p0_used = self._daily_calls_cache.get(p0_counter_key, 0)
+
+        if respect_p0_cap and p0_used >= p0_day_cap:
+            return None
+
+        day_cap = int(rt.get("places_daily_call_budget", 30))
+        month_cap = int(rt.get("places_monthly_call_budget", 900))
+        allow_paid_overage = bool(rt.get("places_allow_paid_overage", False))
+        used_today = self._get_daily_calls_used()
+        used_this_month = self._get_monthly_calls_used()
+
+        c_code = (country or "CO").strip().upper()
+        country_name = COUNTRY_NAMES.get(c_code, c_code)
+        loc_phrase = (
+            country_name
+            if (city or "").strip().lower() in ("", "nacional", "all")
+            else f"{city}, {country_name}"
+        )
+        query_name = (trade_name or legal_name or "").strip()
+        if len(query_name) < 3:
+            return None
+        text_query = f"{query_name} {loc_phrase}"
+
+        if not allow_paid_overage:
+            if used_today >= day_cap:
+                self._handle_cap_reached("DAILY", used_today, day_cap, used_this_month, month_cap, c_code, text_query)
+                return None
+            if used_this_month >= month_cap:
+                self._handle_cap_reached("MONTHLY", used_today, day_cap, used_this_month, month_cap, c_code, text_query)
+                return None
+
+        data = self._execute_text_search(text_query=text_query, country_code=c_code, page_size=5)
+        self._increment_daily_calls(1)
+        self._increment_monthly_calls(1)
+        self._daily_calls_cache[p0_counter_key] = p0_used + 1
+        if self.sql_adapter and hasattr(self.sql_adapter, "set_system_setting"):
+            try:
+                self.sql_adapter.set_system_setting(
+                    p0_counter_key, str(p0_used + 1), updated_by="enricher_p0_places"
+                )
+            except Exception:
+                pass
+
+        def _norm_tokens(txt: str) -> Set[str]:
+            clean = "".join(ch for ch in _ud.normalize("NFKD", txt or "") if not _ud.combining(ch)).lower()
+            clean = _re.sub(r"[^a-z0-9\s]", " ", clean)
+            stop = {
+                "sas", "srl", "sa", "ltda", "eirl", "cia", "de", "del", "la", "las", "los",
+                "el", "y", "en", "para", "por", "con", "grupo", "inversiones", "servicios",
+                "comercial", "comercializadora", "empresa", "soluciones",
+            }
+            return {t for t in clean.split() if len(t) >= 3 and t not in stop}
+
+        target_tokens = _norm_tokens(f"{legal_name} {trade_name}")
+        if not target_tokens:
+            return None
+
+        for p in data.get("places") or []:
+            if str(p.get("businessStatus") or "OPERATIONAL").upper() != "OPERATIONAL":
+                continue
+            disp_obj = p.get("displayName") or {}
+            disp_name = str(disp_obj.get("text") if isinstance(disp_obj, dict) else disp_obj).strip()
+            cand_tokens = _norm_tokens(disp_name)
+            overlap = target_tokens & cand_tokens
+            min_required = 1 if len(target_tokens) == 1 else 2
+            if len(overlap) < min_required:
+                continue
+
+            website = str(p.get("websiteUri") or "").strip()
+            phone = str(p.get("internationalPhoneNumber") or p.get("nationalPhoneNumber") or "").strip()
+            address = str(p.get("formattedAddress") or "").strip()
+            primary_type_obj = p.get("primaryTypeDisplayName") or {}
+            primary_type = str(
+                primary_type_obj.get("text") if isinstance(primary_type_obj, dict) else primary_type_obj
+            ).strip()
+            return {
+                "matched_name": disp_name,
+                "website_url": website,
+                "phone": phone,
+                "address": address,
+                "primary_type": primary_type,
+                "matched_tokens": sorted(overlap),
+            }
+
+        return None

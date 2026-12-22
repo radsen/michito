@@ -2898,7 +2898,13 @@ class SqlOrderAdapter:
                             ),
                             else_=CompanyModel.municipality,
                         ),
-                        "website_url": func.coalesce(CompanyModel.website_url, excluded.website_url),
+                        "website_url": case(
+                            (
+                                CompanyModel.enrichment_status == "no_website_confirmed",
+                                None,
+                            ),
+                            else_=func.coalesce(CompanyModel.website_url, excluded.website_url),
+                        ),
                         "updated_at": now,
                     },
                 )

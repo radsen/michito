@@ -239,35 +239,157 @@ def ingest_sri_ruc_csv(
     limit: Optional[int] = 50000,
     batch_size: int = 1000,
 ) -> Dict[str, Any]:
-    """Ingests a local or downloaded official Ecuador SRI Catastro RUC CSV into Lakehouse."""
+    """
+    Ingests official Ecuador SRI Catastro RUC CSV/ZIP into Lakehouse.
+    Supports local paths (.csv or .zip), HTTP/HTTPS URLs, and GCS URIs (gs://bucket/key).
+    """
     t0 = time.time()
-    with open(csv_path, "r", encoding="latin-1", errors="replace") as fh:
-        parsed = parse_sri_ruc_csv(fh, corporate_only=True, limit=limit)
+    raw_bytes: Optional[bytes] = None
+    is_zip = csv_path.lower().endswith(".zip")
+
+    if csv_path.startswith(("http://", "https://")):
+        logger.info(f"[SRI 🇪🇨] Downloading official SRI RUC dataset from {csv_path}...")
+        raw_bytes = _download_bytes_with_retries(csv_path, attempts=3, timeout=180)
+    elif csv_path.startswith("gs://"):
+        import importlib
+        storage = importlib.import_module("google.cloud.storage")
+        without_scheme = csv_path[5:]
+        bucket_name, blob_path = without_scheme.split("/", 1)
+        logger.info(f"[SRI 🇪🇨] Downloading SRI RUC dataset from GCS {csv_path}...")
+        client = storage.Client()
+        raw_bytes = client.bucket(bucket_name).blob(blob_path).download_as_bytes()
+    else:
+        with open(csv_path, "rb") as fh:
+            raw_bytes = fh.read()
+
+    if is_zip or (raw_bytes and raw_bytes[:2] == b"PK"):
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+        csv_members = [m for m in zf.namelist() if m.lower().endswith((".csv", ".txt"))]
+        if not csv_members:
+            raise ValueError("No .CSV/.TXT catalog found inside SRI RUC archive")
+        with zf.open(csv_members[0]) as zfh:
+            text_stream = io.TextIOWrapper(zfh, encoding="latin-1", errors="replace")
+            parsed = parse_sri_ruc_csv(text_stream, corporate_only=True, limit=limit)
+    else:
+        text_stream = io.StringIO(raw_bytes.decode("latin-1", errors="replace"))
+        parsed = parse_sri_ruc_csv(text_stream, corporate_only=True, limit=limit)
+
     total_upserted = 0
     for i in range(0, len(parsed), batch_size):
         total_upserted += db_adapter.upsert_registry_companies(parsed[i : i + batch_size], country="EC")
     elapsed = round(time.time() - t0, 2)
     logger.info(f"[SRI 🇪🇨] Parsed {len(parsed)} active corporations, upserted {total_upserted} in {elapsed}s.")
-    return {"country": "EC", "parsed": len(parsed), "upserted": total_upserted, "elapsed_seconds": elapsed}
+    return {"country": "EC", "source": "sri_ruc", "parsed": len(parsed), "upserted": total_upserted, "elapsed_seconds": elapsed}
+
+
+def ingest_ecuador_open_registries(
+    db_adapter: SqlOrderAdapter,
+    sri_source: Optional[str] = None,
+    cities: Optional[List[str]] = None,
+    limit: int = 50000,
+    limit_per_city: int = 100,
+) -> Dict[str, Any]:
+    """
+    Refreshes Ecuador Lakehouse inventory non-destructively:
+      - Uses bulk SRI RUC CSV/ZIP when `sri_source` (or EC_SRI_RUC_URL) is configured.
+      - Otherwise refreshes live active corporations via SERCOP + SuperCias across major cities.
+    """
+    effective_source = (sri_source or os.getenv("EC_SRI_RUC_URL") or "").strip()
+    if effective_source:
+        return ingest_sri_ruc_csv(db_adapter, csv_path=effective_source, limit=limit)
+
+    t0 = time.time()
+    target_cities = cities or ["Quito", "Guayaquil", "Cuenca", "Ambato", "Manta"]
+    total_discovered = 0
+    total_upserted = 0
+
+    from src.adapters.registries.ecuador.sercop_ecuador_adapter import SercopEcuadorAdapter
+    from src.adapters.registries.ecuador.supercias_ecuador_adapter import SuperciasEcuadorAdapter
+
+    sercop = SercopEcuadorAdapter()
+    supercias = SuperciasEcuadorAdapter()
+
+    for city in target_cities:
+        combined: List[Dict[str, Any]] = []
+        for adapter_name, adapter_obj in (("sercop", sercop), ("supercias", supercias)):
+            try:
+                rows = adapter_obj.fetch_candidates(city=city, limit=limit_per_city)
+                for r in rows or []:
+                    tid = str(r.get("tax_id") or r.get("ruc") or "").strip()
+                    cname = str(r.get("company_name") or r.get("legal_name") or "").strip()
+                    if not tid or not cname:
+                        continue
+                    combined.append(
+                        {
+                            "tax_id": tid,
+                            "country": "EC",
+                            "legal_name": cname,
+                            "trade_name": r.get("trade_name"),
+                            "municipality": r.get("city") or city,
+                            "department": r.get("province") or r.get("department"),
+                            "address": r.get("address"),
+                            "primary_ciiu": r.get("ciiu_code") or None,
+                            "macrosector": r.get("sector") or f"Registro {adapter_name.upper()}",
+                            "business_summary": r.get("business_summary") or r.get("activity_description"),
+                            "corporate_type": r.get("corporate_type") or "Sociedad Activa (EC)",
+                        }
+                    )
+            except Exception as err:
+                logger.warning(f"[EC {adapter_name}] City '{city}' refresh skipped: {err}")
+
+        total_discovered += len(combined)
+        if combined:
+            total_upserted += db_adapter.upsert_registry_companies(combined, country="EC")
+
+    elapsed = round(time.time() - t0, 2)
+    logger.info(
+        f"[EC 🇪🇨] Refreshed {total_discovered} active corporations via SERCOP/SuperCias, "
+        f"upserted {total_upserted} in {elapsed}s."
+    )
+    return {
+        "country": "EC",
+        "source": "sercop_supercias",
+        "parsed": total_discovered,
+        "upserted": total_upserted,
+        "elapsed_seconds": elapsed,
+    }
 
 
 def ingest_rues_colombia(
     db_adapter: SqlOrderAdapter,
     cities: Optional[List[str]] = None,
-    limit_per_city: int = 200,
+    limit_per_city: int = 500,
     offset: int = 0,
+    page_size: int = 500,
 ) -> Dict[str, Any]:
     """Ingests active Colombian commercial corporations from Confecámaras RUES (`c82u-588k`) into Lakehouse."""
     t0 = time.time()
-    target_cities = cities or ["Medellín", "Bogotá", "Cali", "Barranquilla", "Bucaramanga"]
+    target_cities = cities or [
+        "Medellín",
+        "Bogotá",
+        "Cali",
+        "Barranquilla",
+        "Bucaramanga",
+        "Cartagena",
+        "Pereira",
+        "Manizales",
+        "Cúcuta",
+        "Ibagué",
+    ]
     adapter = RuesSodaAdapter()
     total_discovered = 0
     total_upserted = 0
 
     for city in target_cities:
-        rows = adapter.fetch_candidates(city=city, limit=limit_per_city, offset=offset)
-        total_discovered += len(rows)
-        if rows:
+        fetched_for_city = 0
+        cur_offset = offset
+        while fetched_for_city < limit_per_city:
+            batch_lim = min(page_size, limit_per_city - fetched_for_city)
+            rows = adapter.fetch_candidates(city=city, limit=batch_lim, offset=cur_offset)
+            if not rows:
+                break
+            total_discovered += len(rows)
+            fetched_for_city += len(rows)
             normalized = [
                 {
                     "tax_id": r["tax_id"],
@@ -285,10 +407,13 @@ def ingest_rues_colombia(
                 for r in rows
             ]
             total_upserted += db_adapter.upsert_registry_companies(normalized, country="CO")
+            if len(rows) < batch_lim:
+                break
+            cur_offset += len(rows)
 
     elapsed = round(time.time() - t0, 2)
     logger.info(f"[RUES 🇨🇴] Discovered {total_discovered} active corporations, upserted {total_upserted} in {elapsed}s.")
-    return {"country": "CO", "parsed": total_discovered, "upserted": total_upserted, "elapsed_seconds": elapsed}
+    return {"country": "CO", "source": "rues_soda", "parsed": total_discovered, "upserted": total_upserted, "elapsed_seconds": elapsed}
 
 
 def main() -> int:

@@ -208,6 +208,20 @@ DEFAULT_RUNTIME_SETTINGS: Dict[str, Dict[str, Any]] = {
         "min": 2,
         "max": 32,
     },
+    "enricher_enable_p0_places": {
+        "value": False,
+        "type": "bool",
+        "category": "enrichment",
+        "description": "Phase C2: Enable selective Google Places commercial lookup strictly for P0 buyer-demand companies (priority >= 100) that miss free Stages 1 & 2 (OFF by default = $0).",
+    },
+    "enricher_p0_places_daily_cap": {
+        "value": 15,
+        "type": "int",
+        "category": "enrichment",
+        "description": "Maximum daily Google Places lookups dedicated to P0 Lakehouse enrichment (also bounded by global free-tier daily/monthly caps).",
+        "min": 0,
+        "max": 200,
+    },
 }
 
 

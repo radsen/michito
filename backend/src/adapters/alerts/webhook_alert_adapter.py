@@ -10,7 +10,7 @@ import os
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 import requests
 
 logger = logging.getLogger(__name__)
@@ -470,7 +470,8 @@ class WebhookAlertAdapter:
         if not dest_url or os.environ.get("ENVIRONMENT") == "test" or os.environ.get("TESTING") == "1":
             return False
 
-        est_cop = round(estimated_unit_cost_usd * 3600)
+        est_cop = round(estimated_unit_cost_usd * 4150)
+        frontend_url = (os.environ.get("FRONTEND_URL") or "https://michito.app").rstrip("/")
         card_text = (
             f"*[{raw_env}] [P1 - COST APPROVAL REQUIRED] {service_name} Free-Tier Cap Reached ({cap_scope})*\n"
             f"*Usage*: Daily `{daily_used}/{daily_cap}` | Monthly `{monthly_used}/{monthly_cap}`\n"
@@ -480,7 +481,8 @@ class WebhookAlertAdapter:
         if country or query_preview:
             card_text += f"*Triggered By*: `{country or 'ALL'}` — `{(query_preview or '')[:140]}`\n"
         card_text += (
-            "*Approve Paid Overage*: `PATCH /api/v1/admin/settings` with "
+            f"*Approve in Admin Console*: {frontend_url}/admin -> *Live Controls* (`places_allow_paid_overage`)\n"
+            "*Or via API*: `PATCH /api/v1/admin/settings` with "
             "`{\"places_allow_paid_overage\": true, \"places_daily_call_budget\": 100}`\n"
             "*Keep Paused ($0)*: No action required — counter resets automatically next UTC day/month."
         )
@@ -505,4 +507,55 @@ class WebhookAlertAdapter:
             return res.status_code in (200, 201, 204)
         except Exception as e:
             logger.warning(f"[HITLBudgetGate] Failed to dispatch budget approval alert: {e}")
+            return False
+
+    def send_ai_outage_hitl_alert(
+        self,
+        cooling_models: List[str],
+        last_status_code: Optional[int] = None,
+        last_reason: str = "",
+        cooldown_seconds: int = 300,
+    ) -> bool:
+        """
+        Dispatches a deduplicated P1 HITL escalation card when ALL models in `ai_model_ladder`
+        enter circuit-breaker cooldown simultaneously (e.g., Gemini 429/503 outage), directing
+        operators to Admin Console -> Live Controls to swap `ai_model_ladder` live without redeploy.
+        """
+        dest_url = self.hitl_webhook_url or self.webhook_url
+        raw_env = (os.environ.get("ENVIRONMENT") or "development").upper()
+        frontend_url = (os.environ.get("FRONTEND_URL") or "https://michito.app").rstrip("/")
+
+        logger.error(
+            f"[HITLAiOutage] [{raw_env}] ALL Gemini models in ai_model_ladder are cooling down: "
+            f"{cooling_models} (status={last_status_code or 'timeout'}, reason={last_reason[:120]})"
+        )
+
+        if not dest_url or os.environ.get("ENVIRONMENT") == "test" or os.environ.get("TESTING") == "1":
+            return False
+
+        card_text = (
+            f"*[{raw_env}] [P1 - AI PROVIDER OUTAGE] Full Gemini Failover Ladder Exhausted*\n"
+            f"*Models in Cooldown ({cooldown_seconds}s)*: `{', '.join(cooling_models)}`\n"
+            f"*Last Error*: HTTP `{last_status_code or 'timeout'}` — `{(last_reason or 'provider error')[:140]}`\n"
+            f"*Accuracy Guard*: Live orders are protected by `hitl_hold_fallback_orders` ($0 charged until human review).\n"
+            f"*Hot-Swap Model Ladder*: {frontend_url}/admin -> *Live Controls* (`ai_model_ladder`)"
+        )
+
+        try:
+            if "slack.com" in dest_url:
+                body = {"text": card_text}
+            elif "discord.com" in dest_url:
+                body = {"username": "Michito AI Watchdog", "content": card_text[:1900]}
+            else:
+                body = {
+                    "event": "michito.hitl.ai_outage",
+                    "environment": raw_env,
+                    "cooling_models": cooling_models,
+                    "last_status_code": last_status_code,
+                    "last_reason": last_reason[:200],
+                }
+            res = requests.post(dest_url, json=body, headers={"Content-Type": "application/json"}, timeout=3.5)
+            return res.status_code in (200, 201, 204)
+        except Exception as e:
+            logger.warning(f"[HITLAiOutage] Failed to dispatch AI outage escalation alert: {e}")
             return False

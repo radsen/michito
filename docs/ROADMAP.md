@@ -1,6 +1,6 @@
 # Michito (導人) — Active Engineering Roadmap & Sprint Plan
 
-*Last Updated: December 11, 2026 • Owner: Chiketto Technologies S.A.S.*
+*Last Updated: December 22, 2026 • Owner: Chiketto Technologies S.A.S.*
 
 ---
 
@@ -29,25 +29,26 @@ Michito v2.0 is **deployed, verified end-to-end, and serving real traffic in Pro
 
 ## 3. Next Sprint Plan: Dec 21 – Dec 25, 2026
 
-### Priority 1 (Dec 21 – Dec 22): Lean Admin Console v1 (`/admin`)
-*Goal: Manage live Production & Staging orders, margins, HITL reviews, and engine switches from the browser instead of `curl`.*
-- [ ] Protected `/admin` route in `clients/web/` authenticated via `ADMIN_API_KEY` (calling existing `/api/v1/admin/*` endpoints).
-- [ ] **Orders & Unit Economics Tab**: Recent orders, status, yield, gross revenue vs AI/API cost & margin (COP + local currency).
-- [ ] **HITL Review Queue Tab**: View open exception tickets (`zero_yield`, `low_yield`, `borderline_leads`), rejection reasons, and one-click **Approve / Dismiss**.
-- [ ] **Live Engine Controls Tab**: Instant UI controls for `enricher_enabled`, `enable_places_fallback`, `places_allow_paid_overage`, `min_order_leads`, `relevance_min_confidence`, and `hitl_hold_zero_yield_orders`.
+### Priority 1 (Dec 21 – Dec 22): Lean Admin Console v2 (`/admin`) — **COMPLETED & LIVE (Staging + Prod)**
+*Goal: Manage live Production & Staging orders, margins, HITL reviews, enrichment QA, and engine switches from the browser instead of `curl`.*
+- [x] Standalone dark Ops Console `/admin` route in `clients/web/` with **Option A 2FA** (allowlisted email + passphrase + 6-digit SMTP OTP via `notificaciones@michito.app`, signed `HttpOnly; SameSite=Strict` cookie, brute-force lockout, Slack login alerts, real operator email audit trail) and full ES/EN localization + mobile responsiveness.
+- [x] **Orders & Unit Economics Tab**: Server-side pagination, TRM-normalized COP margins, Revenue vs. Cost SVG chart, Status & Country (🇨🇴 / 🇩🇴 / 🇪🇨) visualizations, search/country filters, and expandable order detail rows.
+- [x] **HITL Review Queue Tab**: Paginated exception queue with Queue Health & Top Triggers charts and one-click **Approve Exclusions / Dismiss**.
+- [x] **Lakehouse & Lead Enrichment Auditor Tab**: SQL-aggregated 24h/7d nightly heartbeat, 🇨🇴 / 🇩🇴 / 🇪🇨 coverage & discovery source charts, paginated company/contact QA inspector, and one-click *Reject Bad Domain*, *Reset to Pending*, *Boost to P0*, and *Habeas Data Opt-Out*.
+- [x] **Live Engine Controls Tab**: All 26 hot-reloadable runtime guardrails with ES/EN descriptions, dirty-state save bar, and safe JSON editor.
 
-### Priority 2 (Dec 23): Automated Layer 1 Open-Registry Refresh Scheduler
+### Priority 2 (Dec 22 – Dec 23): Automated Layer 1 Open-Registry Refresh Scheduler — **IMPLEMENTED (Ready for GCP Scheduler Deploy)**
 *Goal: Keep bulk government registries fresh automatically without manual ingestion commands.*
-- [ ] Scheduled Cloud Run Job (`michito-open-registry-refresher`, monthly/quarterly cron) refreshing:
+- [x] Scheduled Cloud Run Job (`michito-open-registry-refresher`, monthly `0 1 1 * *` America/Bogota via `scripts/setup_registry_refresher_scheduler.sh`) refreshing:
   - 🇩🇴 `DGII_RNC.zip` active corporate registry
-  - 🇨🇴 Confecámaras `RUES` (`c82u-588k`) active companies
-  - 🇪🇨 `SRI RUC` active registry
-- [ ] Non-destructive upsert preserving existing 3NF `contact_channels`, `enrichment_priority`, and `suppressed_opt_out` Habeas Data flags.
+  - 🇨🇴 Confecámaras `RUES` (`c82u-588k`) active companies across top 10 cities (paginated)
+  - 🇪🇨 `SRI RUC` CSV/ZIP (`EC_SRI_RUC_URL` / GCS) or live `SERCOP` + `SuperCias` fallback
+- [x] Non-destructive upsert preserving existing 3NF `contact_channels`, `enrichment_priority`, `business_summary`, operator-confirmed `no_website_confirmed` decisions, and `suppressed_opt_out` Habeas Data flags.
 
-### Priority 3 (Dec 23 – Dec 24): Phase C Milestone C2 — Selective Commercial Enrichment & Hard-Cap Human Escalation
+### Priority 3 (Dec 22 – Dec 24): Phase C Milestone C2 — Selective Commercial Enrichment & Hard-Cap Human Escalation — **IMPLEMENTED**
 *Goal: Increase enrichment coverage on high-demand P0 companies while guaranteeing strict cost ceilings.*
-- [ ] **Prod Quota Escalation**: When Production hits daily/monthly free-tier caps on Google Places (or repeated Gemini provider outages), send an interactive Slack HITL escalation card asking a human operator to approve paid overage or model override rather than failing silently or overspending automatically.
-- [ ] **Selective P0 Commercial Discovery**: Optionally enrich top buyer-requested (`P0`) Lakehouse shells that passed Stage 1 & Stage 2 without a website, strictly capped by `RuntimeSettingsService` daily budget.
+- [x] **Prod Quota & AI Outage Escalation**: Deduplicated P1 Slack HITL escalation cards when Production hits daily/monthly free-tier caps on Google Places (`send_budget_cap_hitl_alert`) or when all Gemini models in `ai_model_ladder` enter cooldown (`send_ai_outage_hitl_alert`), linking directly to `https://michito.app/admin` → *Live Controls*.
+- [x] **Selective P0 Commercial Discovery**: Stage 3 Google Places lookup strictly for P0 (`enrichment_priority >= 100`) corporate shells missing Stages 1 & 2, gated by `enricher_enable_p0_places` (OFF by default = \$0) and `enricher_p0_places_daily_cap` (default 15/day) + strict token overlap + `WebsiteAuditor` extraction.
 
 ### Priority 4 (Dec 24 – Dec 25): Multi-Gateway International Payments Readiness (Stripe + Wompi)
 *Goal: Support seamless USD / international cards for 🇩🇴, 🇪🇨, and future markets while keeping checkout UI 100% provider-agnostic.*

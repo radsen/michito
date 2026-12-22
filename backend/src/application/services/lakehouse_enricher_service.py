@@ -613,6 +613,7 @@ class LakehouseEnricherService:
         mx_resolver: Optional[Callable[[str], str]] = None,
         auditor_factory: Optional[Callable[[], WebsiteAuditor]] = None,
         identity_verifier: Optional[Callable[[Dict[str, Any], str, Dict[str, Any]], Tuple[bool, str]]] = None,
+        places_adapter: Optional[Any] = None,
         website_timeout: float = 4.0,
     ):
         self.sql_adapter = sql_adapter or SqlOrderAdapter()
@@ -620,7 +621,16 @@ class LakehouseEnricherService:
         self.mx_resolver = mx_resolver or resolve_mx_host
         self._auditor_factory = auditor_factory or (lambda: WebsiteAuditor(timeout=website_timeout))
         self.identity_verifier = identity_verifier or verify_domain_identity_with_gemini
+        self._places_adapter = places_adapter
         self._thread_local = threading.local()
+
+    def _get_places_adapter(self) -> Any:
+        if self._places_adapter is None:
+            from src.adapters.harvesters.google_places_discovery_adapter import (
+                GooglePlacesDiscoveryAdapter,
+            )
+            self._places_adapter = GooglePlacesDiscoveryAdapter(sql_adapter=self.sql_adapter)
+        return self._places_adapter
 
     def _get_thread_auditor(self) -> WebsiteAuditor:
         auditor = getattr(self._thread_local, "auditor", None)
@@ -816,6 +826,54 @@ class LakehouseEnricherService:
             break
 
         # ------------------------------------------------------------------
+        # Stage 3 (Phase C2): Selective P0 Commercial Discovery (Strictly Capped)
+        # Only triggers for P0 buyer-demand corporate shells (priority >= 100)
+        # when operator explicitly enabled `enricher_enable_p0_places=True`.
+        # ------------------------------------------------------------------
+        places_phone = ""
+        places_matched_no_web = False
+        company_priority = int(company.get("enrichment_priority") or 10)
+        if not discovered_url and company_priority >= 100 and is_corporate_entity_for_dns_guess(legal_name, trade_name):
+            try:
+                p_adapter = self._get_places_adapter()
+                p_match = p_adapter.lookup_single_company(
+                    legal_name=legal_name,
+                    trade_name=trade_name,
+                    city=municipality,
+                    country=country,
+                )
+                if p_match:
+                    p_web = str(p_match.get("website_url") or "").strip()
+                    places_phone = str(p_match.get("phone") or "").strip()
+                    if p_web and not is_placeholder_website(p_web):
+                        try:
+                            p_ok, p_final, _p_note, p_contacts = auditor.audit_and_extract(
+                                p_web,
+                                audit_name,
+                                trust_verified_url=True,
+                                country_hint=country,
+                            )
+                        except TypeError:
+                            p_ok, p_final, _p_note, p_contacts = auditor.audit_and_extract(
+                                p_web,
+                                audit_name,
+                                trust_verified_url=True,
+                            )
+                        if p_ok and p_final and not is_placeholder_website(p_final):
+                            discovered_url = p_final
+                            discovered_contacts = p_contacts or {}
+                            if places_phone and not discovered_contacts.get("primary_phone"):
+                                discovered_contacts["primary_phone"] = places_phone
+                            discovered_source = "google_places:p0"
+                    elif places_phone:
+                        # Google Places confirmed active commercial presence with phone and NO listed website
+                        places_matched_no_web = True
+                        if not stage1_phone:
+                            stage1_phone = places_phone
+            except Exception as p_err:
+                logger.debug(f"[LakehouseEnricher] Stage 3 P0 Places lookup skipped for {company_id}: {p_err}")
+
+        # ------------------------------------------------------------------
         # Stage 4: Non-Destructive 3NF Persistence & Honest Cooldown Status
         # ------------------------------------------------------------------
         if discovered_url:
@@ -858,7 +916,7 @@ class LakehouseEnricherService:
             return {
                 "company_id": company_id,
                 "country": country,
-                "outcome": "enriched_dns_probe",
+                "outcome": "enriched_google_places" if discovered_source == "google_places:p0" else "enriched_dns_probe",
                 "proof_method": discovered_source,
                 "website_url": discovered_url,
                 "email": primary_email,
@@ -869,7 +927,7 @@ class LakehouseEnricherService:
 
         # No verified website discovered -> Gate 3 Honest Status
         has_any_contact = bool(has_existing_contact or stage1_email or stage1_phone)
-        if has_any_contact and corroborated_no_website:
+        if has_any_contact and (corroborated_no_website or places_matched_no_web):
             if stage1_email and not stage1_mx:
                 stage1_mx = self._verify_email_mx(stage1_email)
             if not dry_run:
@@ -878,7 +936,7 @@ class LakehouseEnricherService:
                     website_url=None,
                     website_status="NO_WEBSITE_CONFIRMED",
                     enrichment_status="no_website_confirmed",
-                    enrichment_source="dns_probe:corroborated",
+                    enrichment_source="google_places:no_website" if places_matched_no_web else "dns_probe:corroborated",
                     business_summary=stage1_summary or None,
                     primary_ciiu=stage1_ciiu or None,
                     email=stage1_email or None,
@@ -889,7 +947,7 @@ class LakehouseEnricherService:
                 "company_id": company_id,
                 "country": country,
                 "outcome": "no_website_confirmed",
-                "proof_method": "corroborated_no_website",
+                "proof_method": "google_places_no_website" if places_matched_no_web else "corroborated_no_website",
                 "website_url": "",
                 "email": stage1_email,
                 "phone": stage1_phone,

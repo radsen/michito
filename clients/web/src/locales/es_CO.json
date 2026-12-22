@@ -97,7 +97,9 @@
       "enricher_enabled": "Habilita el enriquecimiento nocturno del Lakehouse (Cruce entre registros + DNS gratuito y WebsiteAuditor).",
       "enricher_max_companies_per_run": "Máximo de empresas sin enriquecer procesadas por ejecución nocturna.",
       "enricher_cooldown_days": "Días mínimos antes de reintentar enriquecimiento sobre una empresa ya procesada.",
-      "enricher_dns_workers": "Hilos concurrentes de DNS y WebsiteAuditor para el enriquecimiento nocturno del Lakehouse."
+      "enricher_dns_workers": "Hilos concurrentes de DNS y WebsiteAuditor para el enriquecimiento nocturno del Lakehouse.",
+      "enricher_enable_p0_places": "Fase C2: Habilita búsqueda selectiva en Google Places solo para empresas prioritarias P0 sin web en Etapas 1 y 2 (OFF por defecto = $0).",
+      "enricher_p0_places_daily_cap": "Máximo diario de consultas Google Places dedicadas al enriquecimiento P0 del Lakehouse (acotado también por el tope global)."
     },
     "orders": {
       "tabTitle": "Pedidos y Margen",

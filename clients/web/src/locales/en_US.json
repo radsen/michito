@@ -97,7 +97,9 @@
       "enricher_enabled": "Enable nightly demand-driven Lakehouse enrichment (Cross-Registry Join + Free DNS Probe & WebsiteAuditor).",
       "enricher_max_companies_per_run": "Maximum unenriched Lakehouse companies processed per nightly enrichment execution.",
       "enricher_cooldown_days": "Minimum days before re-attempting enrichment on an already-processed company.",
-      "enricher_dns_workers": "Concurrent DNS/WebsiteAuditor worker threads for nightly Lakehouse enrichment."
+      "enricher_dns_workers": "Concurrent DNS/WebsiteAuditor worker threads for nightly Lakehouse enrichment.",
+      "enricher_enable_p0_places": "Phase C2: Enable selective Google Places lookup strictly for P0 demand companies missing free Stages 1 & 2 (OFF by default = $0).",
+      "enricher_p0_places_daily_cap": "Maximum daily Google Places lookups dedicated to P0 Lakehouse enrichment (also bounded by global daily/monthly caps)."
     },
     "orders": {
       "tabTitle": "Orders & Margin",
