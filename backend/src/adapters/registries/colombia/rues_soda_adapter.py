@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
@@ -76,20 +77,28 @@ class RuesSodaAdapter:
     def _escape_soql(val: str) -> str:
         return val.replace("'", "''").strip()
 
+    @staticmethod
+    def _strip_accents(val: str) -> str:
+        nfkd = unicodedata.normalize("NFKD", val or "")
+        return "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+
     def _build_where_clause(
         self,
         city: str = "",
         ciiu_codes: Optional[List[str]] = None,
         corporate_only: bool = True,
     ) -> str:
+        # Verified live schema of datos.gov.co dataset `c82u-588k`:
+        # camara_comercio, categoria_matricula, estado_matricula, cod_ciiu_act_econ_pri,
+        # numero_identificacion, razon_social, organizacion_juridica, tipo_sociedad
         clauses = ["upper(estado_matricula) = 'ACTIVA'"]
         if corporate_only:
-            clauses.append("upper(codigo_tipo_sociedad) != '00'")
+            clauses.append("upper(categoria_matricula) != 'PERSONA NATURAL'")
 
         norm_city = (city or "").strip()
         if norm_city and norm_city.lower() not in ("all", "nacional", "colombia", "todo"):
-            clean_city = self._escape_soql(norm_city.upper())
-            clauses.append(f"upper(municipio_comercial) like '%{clean_city}%'")
+            clean_city = self._escape_soql(self._strip_accents(norm_city).upper())
+            clauses.append(f"upper(camara_comercio) like '%{clean_city}%'")
 
         if ciiu_codes:
             ciiu_or = []
@@ -177,6 +186,9 @@ class RuesSodaAdapter:
                 row.get("razon_social") or row.get("nombre_comercial") or row.get("sigla") or ""
             ).strip()
             if not company_name or len(company_name) < 3:
+                continue
+            upper_name = self._strip_accents(company_name).upper()
+            if "EN LIQUIDACION" in upper_name or "LIQUIDADA" in upper_name or "DISOLUCION" in upper_name:
                 continue
 
             trade_name = str(row.get("nombre_comercial") or row.get("sigla") or "").strip()

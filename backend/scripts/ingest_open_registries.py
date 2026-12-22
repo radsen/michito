@@ -112,20 +112,68 @@ def parse_dgii_rnc_lines(
     return records
 
 
-def _download_bytes_with_retries(url: str, attempts: int = 3, timeout: int = 120) -> bytes:
-    """Downloads large official open-data ZIP/CSV archives with retry on IncompleteRead/reset."""
+def _download_bytes_with_retries(
+    url: str,
+    attempts: int = 4,
+    timeout: int = 120,
+    expect_zip: bool = False,
+) -> bytes:
+    """
+    Downloads large official open-data ZIP/CSV archives with automatic HTTP Range resume
+    (handles portals like dgii.gov.do that drop single TCP streams around ~8 MB) and
+    optional ZIP integrity validation before returning.
+    """
     last_err: Optional[Exception] = None
+    range_chunk = 4 * 1024 * 1024  # 4 MB chunks stay safely below ~8 MB WAF stream cutoffs
+
     for attempt in range(1, attempts + 1):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "MichitoB2BIntelligence/1.0"})
+            buf = bytearray()
+            total_size: Optional[int] = None
+
+            # Initial request (try normal stream first to inspect Content-Length)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 MichitoB2BIntelligence/1.0"})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                chunks: List[bytes] = []
+                cl = resp.headers.get("Content-Length")
+                if cl and cl.isdigit():
+                    total_size = int(cl)
                 while True:
                     block = resp.read(256 * 1024)
                     if not block:
                         break
-                    chunks.append(block)
-                return b"".join(chunks)
+                    buf.extend(block)
+
+            # If server truncated stream early (e.g. 8 MB of 22 MB), resume via HTTP Range chunks
+            range_retries = 0
+            while total_size is not None and len(buf) < total_size and range_retries < 16:
+                range_retries += 1
+                start_byte = len(buf)
+                end_byte = min(start_byte + range_chunk - 1, total_size - 1)
+                logger.info(
+                    f"Resuming partial download ({len(buf)/(1024*1024):.1f}/{total_size/(1024*1024):.1f} MB) "
+                    f"via Range bytes={start_byte}-{end_byte}..."
+                )
+                r_req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 MichitoB2BIntelligence/1.0",
+                        "Range": f"bytes={start_byte}-{end_byte}",
+                    },
+                )
+                with urllib.request.urlopen(r_req, timeout=timeout) as r_resp:
+                    if getattr(r_resp, "status", 200) != 206:
+                        raise RuntimeError(f"Server did not honor HTTP Range resume (status={getattr(r_resp, 'status', None)})")
+                    chunk_data = r_resp.read()
+                    if not chunk_data:
+                        raise RuntimeError("Empty chunk during HTTP Range resume")
+                    buf.extend(chunk_data)
+
+            data = bytes(buf)
+            if total_size is not None and len(data) < total_size:
+                raise RuntimeError(f"Incomplete download: received {len(data)} of {total_size} bytes")
+            if expect_zip and not zipfile.is_zipfile(io.BytesIO(data)):
+                raise zipfile.BadZipFile(f"Downloaded payload ({len(data)} bytes) is not a valid ZIP archive")
+            return data
         except Exception as err:
             last_err = err
             logger.warning(f"Download attempt {attempt}/{attempts} failed ({type(err).__name__}: {err}). Retrying...")
@@ -144,8 +192,8 @@ def ingest_dgii_rnc_zip(
     t0 = time.time()
     if source_path_or_url.startswith(("http://", "https://")):
         logger.info(f"Downloading official DGII RNC catalog from {source_path_or_url}...")
-        raw_bytes = _download_bytes_with_retries(source_path_or_url, attempts=3, timeout=120)
-        logger.info(f"Downloaded {len(raw_bytes) / (1024 * 1024):.1f} MB in {round(time.time() - t0, 1)}s.")
+        raw_bytes = _download_bytes_with_retries(source_path_or_url, attempts=4, timeout=120, expect_zip=True)
+        logger.info(f"Downloaded verified ZIP ({len(raw_bytes) / (1024 * 1024):.1f} MB) in {round(time.time() - t0, 1)}s.")
         zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
     else:
         zf = zipfile.ZipFile(source_path_or_url, "r")
@@ -306,8 +354,8 @@ def ingest_ecuador_open_registries(
     from src.adapters.registries.ecuador.sercop_ecuador_adapter import SercopEcuadorAdapter
     from src.adapters.registries.ecuador.supercias_ecuador_adapter import SuperciasEcuadorAdapter
 
-    sercop = SercopEcuadorAdapter()
-    supercias = SuperciasEcuadorAdapter()
+    sercop = SercopEcuadorAdapter(timeout=20)
+    supercias = SuperciasEcuadorAdapter(timeout=15)
 
     for city in target_cities:
         combined: List[Dict[str, Any]] = []
